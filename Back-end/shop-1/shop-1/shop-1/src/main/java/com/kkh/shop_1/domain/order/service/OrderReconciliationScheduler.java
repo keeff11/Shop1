@@ -5,12 +5,15 @@ import com.kkh.shop_1.domain.order.entity.OrderStatus;
 import com.kkh.shop_1.domain.order.repository.OrderRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  *
@@ -32,6 +35,7 @@ public class OrderReconciliationScheduler {
     private final OrderRepository orderRepository;
     private final OrderTxHandler orderTxHandler;
     private final PaymentServiceFactory paymentServiceFactory;
+    private final RedissonClient redissonClient;
 
     @Scheduled(fixedDelay = 5 * 60 * 1000L) // 5분마다
     public void reconcileStuckOrders() {
@@ -47,23 +51,54 @@ public class OrderReconciliationScheduler {
     }
 
     private void reconcileOrder(Order order) {
+        // 승인 경로(OrderService.approveOrder)와 같은 주문 단위 락. 지금 승인이 진행 중인 주문을 배치가 PG에 물어
+        // 먼저 완료/취소해 버리면, 승인 경로가 그 뒤에 PG 취소(환불)를 하거나 취소된 주문에 돈을 받는 식으로 어긋난다.
+        // 락을 못 잡으면(승인 진행 중) 이번 주기는 건너뛰고 다음 주기에 다시 본다.
+        RLock approveLock = redissonClient.getLock("ORDER_APPROVE:" + order.getId());
+        boolean isLocked = false;
         try {
-            PaymentStatus pgStatus = paymentServiceFactory.getService(order.getPaymentType()).inquire(order);
-
-            switch (pgStatus) {
-                case PAID -> {
-                    log.warn("PG는 결제 완료 상태인데 DB엔 반영되지 않은 주문을 발견하여 복구 처리합니다. orderId={}", order.getId());
-                    orderTxHandler.completeOrderPayment(order.getId(), order.getUser().getId());
-                }
-                case NOT_PAID -> {
-                    log.info("PG에도 결제되지 않은 주문입니다. 재고를 복구하고 주문을 취소 처리합니다. orderId={}", order.getId());
-                    orderTxHandler.cancelOrderPayment(order.getId());
-                }
-                case UNKNOWN -> log.error("PG 결제 상태를 확정할 수 없습니다. 다음 주기에 재시도합니다. orderId={}", order.getId());
+            isLocked = approveLock.tryLock(0, TimeUnit.SECONDS);
+            if (!isLocked) {
+                log.info("결제 승인이 진행 중인 주문이라 이번 주기는 건너뜁니다. orderId={}", order.getId());
+                return;
             }
+            doReconcile(order);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (Exception e) {
             // 한 건 처리 중 오류가 나도 나머지 주문 처리에 영향이 없도록 여기서 잡는다.
             log.error("주문 정합성 점검 중 오류가 발생했습니다. orderId={}", order.getId(), e);
+        } finally {
+            if (isLocked) {
+                approveLock.unlock();
+            }
+        }
+    }
+
+    private void doReconcile(Order order) {
+        PaymentStatus pgStatus = paymentServiceFactory.getService(order.getPaymentType()).inquire(order);
+        Long userId = order.getUser().getId();
+
+        switch (pgStatus) {
+            case PAID -> {
+                log.warn("PG는 결제 완료 상태인데 DB엔 반영되지 않은 주문을 발견하여 복구 처리합니다. orderId={}", order.getId());
+                if (orderTxHandler.completeOrderPayment(order.getId(), userId)) {
+                    clearCartQuietly(order.getId(), userId);
+                }
+            }
+            case NOT_PAID -> {
+                log.info("PG에도 결제되지 않은 주문입니다. 재고를 복구하고 주문을 취소 처리합니다. orderId={}", order.getId());
+                orderTxHandler.cancelOrderPayment(order.getId());
+            }
+            case UNKNOWN -> log.error("PG 결제 상태를 확정할 수 없습니다. 다음 주기에 재시도합니다. orderId={}", order.getId());
+        }
+    }
+
+    private void clearCartQuietly(Long orderId, Long userId) {
+        try {
+            orderTxHandler.clearOrderedCartItems(orderId, userId);
+        } catch (Exception e) {
+            log.error("장바구니 정리 실패 (결제는 완료됨). orderId={}", orderId, e);
         }
     }
 }

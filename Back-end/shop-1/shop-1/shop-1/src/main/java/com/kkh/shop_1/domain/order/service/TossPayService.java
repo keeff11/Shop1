@@ -63,10 +63,16 @@ public class TossPayService implements PaymentService {
         } catch (HttpClientErrorException e) {
             String errorBody = e.getResponseBodyAsString();
 
-            // 🌟 복구됨: 중복 승인 요청 시 에러 뱉지 않고 조용히 성공 처리
+            // DUPLICATED_ORDER_ID는 "이미 승인 또는 취소가 진행된 주문번호"라서, 무조건 성공으로 보면
+            // 취소된 결제를 결제 완료로 처리할 수 있다. 실제 결제 상태를 조회해 승인 완료(DONE)일 때만 성공으로 본다.
             if (errorBody.contains("DUPLICATED_ORDER_ID")) {
-                log.warn("▶ [토스 승인 무시] 이미 승인된 중복 요청입니다. (orderId={})", req.getTid());
-                return PaymentApproveResponseDTO.builder().success(true).cancelKey(req.getPaymentKey()).build();
+                PaymentStatus status = inquireByOrderId(req.getTid());
+                if (status == PaymentStatus.PAID) {
+                    log.warn("▶ [토스 승인 무시] 이미 승인된 중복 요청입니다. (orderId={})", req.getTid());
+                    return PaymentApproveResponseDTO.builder().success(true).cancelKey(req.getPaymentKey()).build();
+                }
+                log.error("토스 중복 주문번호 응답이지만 결제 완료 상태가 아닙니다. orderId={}, status={}", req.getTid(), status);
+                throw new RuntimeException("토스 에러: 이미 처리된 주문번호입니다. (status=" + status + ")");
             }
 
             log.error("토스 결제 승인 실패 (HTTP {}): {}", e.getStatusCode(), errorBody);
@@ -84,7 +90,11 @@ public class TossPayService implements PaymentService {
      */
     @Override
     public PaymentStatus inquire(Order order) {
-        String url = "https://api.tosspayments.com/v1/payments/orders/" + order.getTid();
+        return inquireByOrderId(order.getTid());
+    }
+
+    private PaymentStatus inquireByOrderId(String tossOrderId) {
+        String url = "https://api.tosspayments.com/v1/payments/orders/" + tossOrderId;
 
         HttpHeaders headers = new HttpHeaders();
         String encodedAuth = Base64.getEncoder().encodeToString((secretKey + ":").getBytes(StandardCharsets.UTF_8));
@@ -102,14 +112,14 @@ public class TossPayService implements PaymentService {
                 return PaymentStatus.NOT_PAID;
             }
             // READY, IN_PROGRESS 등: 아직 결론이 안 난 상태이므로 다음 주기에 다시 확인
-            log.warn("토스 결제 상태 미확정. orderId={}, status={}", order.getTid(), status);
+            log.warn("토스 결제 상태 미확정. orderId={}, status={}", tossOrderId, status);
             return PaymentStatus.UNKNOWN;
 
         } catch (HttpClientErrorException.NotFound e) {
             // 승인 시도 자체가 토스에 남아있지 않음 = 결제된 적 없음
             return PaymentStatus.NOT_PAID;
         } catch (Exception e) {
-            log.error("토스 결제 상태 조회 실패. orderId={}", order.getTid(), e);
+            log.error("토스 결제 상태 조회 실패. orderId={}", tossOrderId, e);
             return PaymentStatus.UNKNOWN;
         }
     }

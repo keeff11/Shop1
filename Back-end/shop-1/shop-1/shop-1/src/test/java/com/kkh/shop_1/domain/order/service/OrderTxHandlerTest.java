@@ -19,6 +19,8 @@ import com.kkh.shop_1.domain.outbox.service.OutboxEventService;
 import com.kkh.shop_1.domain.user.entity.Address;
 import com.kkh.shop_1.domain.user.entity.User;
 import com.kkh.shop_1.domain.user.service.AddressService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -73,6 +75,9 @@ class OrderTxHandlerTest {
 
     @Mock
     private OutboxEventService outboxEventService;
+
+    @Mock
+    private EntityManager entityManager;
 
     private User user;
     private Address address;
@@ -294,7 +299,7 @@ class OrderTxHandlerTest {
             // given
             Long userId = user.getId();
             Order order = buildOrder(1L, 2); // totalAmount = 20000
-            given(orderRepository.findByIdWithFetch(1L)).willReturn(Optional.of(order));
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
 
             // when
             orderTxHandler.completeOrderPayment(1L, userId);
@@ -321,7 +326,7 @@ class OrderTxHandlerTest {
             Coupon coupon = Coupon.builder().id(1L).discountType(DiscountType.FIXED).discountValue(1000).build();
             order.getOrderItems().get(0).applyCoupon(coupon, 55L);
 
-            given(orderRepository.findByIdWithFetch(1L)).willReturn(Optional.of(order));
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
 
             // when
             orderTxHandler.completeOrderPayment(1L, userId);
@@ -336,7 +341,7 @@ class OrderTxHandlerTest {
             // given
             Long userId = user.getId();
             Order order = buildOrder(1L, 1);
-            given(orderRepository.findByIdWithFetch(1L)).willReturn(Optional.of(order));
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
 
             // when
             orderTxHandler.completeOrderPayment(1L, userId);
@@ -344,6 +349,118 @@ class OrderTxHandlerTest {
             // then
             verify(couponService, never()).markUserCouponUsed(anyLong());
         }
+
+        @Test
+        @DisplayName("주문 행을 비관적 락으로 다시 읽은 뒤 처리한다")
+        void locksOrderRowBeforeUpdating() {
+            // given
+            Order order = buildOrder(1L, 1);
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
+
+            // when
+            boolean result = orderTxHandler.completeOrderPayment(1L, user.getId());
+
+            // then
+            assertThat(result).isTrue();
+            verify(entityManager).refresh(order, LockModeType.PESSIMISTIC_WRITE);
+        }
+
+        @Test
+        @DisplayName("이미 PAID인 주문이면(배치가 먼저 복구함) 아무것도 하지 않고 false를 반환한다")
+        void alreadyPaid_ReturnsFalseWithoutSideEffects() {
+            // given
+            Order order = buildOrder(1L, 1);
+            ReflectionTestUtils.setField(order, "status", OrderStatus.PAID);
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
+
+            // when
+            boolean result = orderTxHandler.completeOrderPayment(1L, user.getId());
+
+            // then
+            assertThat(result).isFalse();
+            verify(outboxEventService, never()).record(any(), any());
+            verify(couponService, never()).markUserCouponUsed(anyLong());
+        }
+
+        @Test
+        @DisplayName("이미 취소된 주문이면 예외를 던진다")
+        void cancelledOrder_Throws() {
+            // given
+            Order order = buildOrder(1L, 1);
+            ReflectionTestUtils.setField(order, "status", OrderStatus.CANCELLED);
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
+
+            // when & then
+            assertThatThrownBy(() -> orderTxHandler.completeOrderPayment(1L, user.getId()))
+                    .isInstanceOf(IllegalStateException.class);
+            verify(outboxEventService, never()).record(any(), any());
+        }
+
+        @Test
+        @DisplayName("결제 완료 트랜잭션 안에서는 장바구니를 건드리지 않는다")
+        void doesNotTouchCartInsidePaymentTransaction() {
+            // given
+            Order order = buildOrder(1L, 1);
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
+
+            // when
+            orderTxHandler.completeOrderPayment(1L, user.getId());
+
+            // then
+            verify(cartItemService, never()).deleteCartItemsByUserIdAndItemIds(anyLong(), anyList());
+        }
+    }
+
+    @Nested
+    @DisplayName("recordPgPaymentKey()")
+    class RecordPgPaymentKeyTest {
+
+        @Test
+        @DisplayName("결제 대기 중인 주문이면 행을 잠그고 PG 결제 식별값을 저장한다")
+        void pendingOrder_SavesKey() {
+            // given
+            Order order = buildOrder(1L, 1);
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
+
+            // when
+            orderTxHandler.recordPgPaymentKey(1L, "naver-payment-1");
+
+            // then
+            assertThat(order.getPgPaymentKey()).isEqualTo("naver-payment-1");
+            verify(entityManager).refresh(order, LockModeType.PESSIMISTIC_WRITE);
+        }
+
+        @Test
+        @DisplayName("결제 대기 상태가 아니면(배치가 이미 취소함) 예외를 던져 PG 승인을 막는다")
+        void notPending_Throws() {
+            // given
+            Order order = buildOrder(1L, 1);
+            ReflectionTestUtils.setField(order, "status", OrderStatus.CANCELLED);
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
+
+            // when & then
+            assertThatThrownBy(() -> orderTxHandler.recordPgPaymentKey(1L, "key"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("결제 대기 중인 주문이 아닙니다");
+            assertThat(order.getPgPaymentKey()).isNull();
+        }
+
+        @Test
+        @DisplayName("키가 null이면(카카오) 상태 검사만 하고 값은 바꾸지 않는다")
+        void nullKey_OnlyValidatesStatus() {
+            // given
+            Order order = buildOrder(1L, 1);
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
+
+            // when & then
+            assertThatCode(() -> orderTxHandler.recordPgPaymentKey(1L, null)).doesNotThrowAnyException();
+            assertThat(order.getPgPaymentKey()).isNull();
+        }
+    }
+
+    @Nested
+    @DisplayName("clearOrderedCartItems()")
+    class ClearOrderedCartItemsTest {
 
         @Test
         @DisplayName("결제 완료된 주문 상품의 장바구니 항목을 정리한다")
@@ -354,28 +471,10 @@ class OrderTxHandlerTest {
             given(orderRepository.findByIdWithFetch(1L)).willReturn(Optional.of(order));
 
             // when
-            orderTxHandler.completeOrderPayment(1L, userId);
+            orderTxHandler.clearOrderedCartItems(1L, userId);
 
             // then
             verify(cartItemService).deleteCartItemsByUserIdAndItemIds(eq(userId), eq(List.of(item.getId())));
-        }
-
-        @Test
-        @DisplayName("장바구니 정리 중 예외가 발생해도 삼켜지고 결제 완료 처리 자체는 성공한다")
-        void cartCleanupFails_ExceptionIsSwallowed() {
-            // given
-            Long userId = user.getId();
-            Order order = buildOrder(1L, 1);
-            given(orderRepository.findByIdWithFetch(1L)).willReturn(Optional.of(order));
-            willThrow(new RuntimeException("장바구니 삭제 실패"))
-                    .given(cartItemService).deleteCartItemsByUserIdAndItemIds(anyLong(), anyList());
-
-            // when & then
-            assertThatCode(() -> orderTxHandler.completeOrderPayment(1L, userId))
-                    .doesNotThrowAnyException();
-
-            assertThat(order.getStatus()).isEqualTo(OrderStatus.PAID);
-            verify(outboxEventService).record(eq("ORDER_PAID"), any());
         }
     }
 
@@ -401,7 +500,7 @@ class OrderTxHandlerTest {
             order.addOrderItem(OrderItem.create(item, 3));
             order.addOrderItem(OrderItem.create(item2, 2));
 
-            given(orderRepository.findByIdWithFetch(1L)).willReturn(Optional.of(order));
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
 
             // when
             orderTxHandler.cancelOrderPayment(1L);
@@ -414,10 +513,42 @@ class OrderTxHandlerTest {
         }
 
         @Test
+        @DisplayName("이미 결제 대기 상태가 아니면 취소·재고 복구를 하지 않는다 (재고 이중 복구 방지)")
+        void notPending_SkipsStockRestore() {
+            // given
+            Order order = buildOrder(1L, 3);
+            ReflectionTestUtils.setField(order, "status", OrderStatus.CANCELLED);
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
+
+            // when
+            orderTxHandler.cancelOrderPayment(1L);
+
+            // then
+            verify(itemService, never()).increaseStock(anyLong(), anyInt());
+            verify(orderRepository, never()).save(any(Order.class));
+        }
+
+        @Test
+        @DisplayName("이미 PAID인 주문은 취소하지 않는다")
+        void paidOrder_IsNotCancelled() {
+            // given
+            Order order = buildOrder(1L, 3);
+            ReflectionTestUtils.setField(order, "status", OrderStatus.PAID);
+            given(orderRepository.findById(1L)).willReturn(Optional.of(order));
+
+            // when
+            orderTxHandler.cancelOrderPayment(1L);
+
+            // then
+            assertThat(order.getStatus()).isEqualTo(OrderStatus.PAID);
+            verify(itemService, never()).increaseStock(anyLong(), anyInt());
+        }
+
+        @Test
         @DisplayName("주문이 존재하지 않으면 예외를 던진다")
         void orderNotFound_ThrowsException() {
             // given
-            given(orderRepository.findByIdWithFetch(1L)).willReturn(Optional.empty());
+            given(orderRepository.findById(1L)).willReturn(Optional.empty());
 
             // when & then
             assertThatThrownBy(() -> orderTxHandler.cancelOrderPayment(1L))

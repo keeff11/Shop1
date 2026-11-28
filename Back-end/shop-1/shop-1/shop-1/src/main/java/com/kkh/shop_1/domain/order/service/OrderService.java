@@ -127,6 +127,13 @@ public class OrderService {
             return OrderDetailDTO.from(order);
         }
 
+        // 정합성 배치가 이미 취소한 주문(결제창에 오래 머문 경우 등)에 PG 승인을 부르면 돈이 빠져나갔다가 환불된다.
+        // 결제 대기 상태가 아니면 PG를 부르기 전에 거절한다.
+        if (order.getStatus() != OrderStatus.PAYMENT_PENDING) {
+            log.warn("결제 대기 상태가 아닌 주문의 승인 요청입니다. orderId={}, status={}", realOrderId, order.getStatus());
+            throw new IllegalStateException("결제 대기 중인 주문이 아닙니다. 다시 주문해주세요.");
+        }
+
         // 결제 금액은 클라이언트 값을 신뢰하지 않고 서버가 계산한 주문 총액을 기준으로 검증/사용한다.
         int totalAmount = order.getTotalAmount();
         if (dto.getAmount() != null && dto.getAmount() != totalAmount) {
@@ -145,17 +152,31 @@ public class OrderService {
                 .amount(totalAmount)
                 .build();
 
+        // PG 승인 "전에" 결제 대기 상태를 행 잠금으로 다시 확인하고, 정합성 배치가 PG를 조회할 결제 식별값을 커밋해 둔다.
+        orderTxHandler.recordPgPaymentKey(order.getId(), resolvePgPaymentKey(dto));
+
         PaymentService paymentService = paymentServiceFactory.getService(order.getPaymentType());
         PaymentApproveResponseDTO approveResponse = paymentService.approve(approveRequest);
 
+        boolean completedNow;
         try {
-            orderTxHandler.completeOrderPayment(order.getId(), userId);
+            completedNow = orderTxHandler.completeOrderPayment(order.getId(), userId);
         } catch (Exception e) {
+            // 커밋은 됐는데 응답 직전에 예외가 난 경우 등, 실제로는 결제 완료로 반영됐을 수 있다.
+            // 그 상태에서 PG를 취소하면 "주문은 PAID, 돈은 환불"로 어긋나므로 DB 상태를 다시 확인한다.
+            if (isPaidInDb(order.getId())) {
+                log.warn("결제 완료 처리 중 예외가 났지만 DB에는 결제 완료로 반영되어 있어 PG 취소를 하지 않습니다. orderId: {}", order.getId(), e);
+                return OrderDetailDTO.from(fetchOrder(order.getId()));
+            }
             log.error("DB 결제 상태 업데이트 실패. 결제 취소를 진행합니다. orderId: {}", order.getId(), e);
             // 취소 키는 PG마다 달라서(카카오는 tid, 네이버는 paymentId) 클라이언트가 보낸 paymentKey가 아니라
             // 승인 응답이 돌려준 값을 쓴다. 취소마저 실패하면 정합성 배치가 PG 상태를 보고 결제완료로 복구한다.
             paymentService.cancel(approveResponse.getCancelKey(), "내부 시스템 오류로 인한 자동 취소", totalAmount);
             throw new IllegalStateException("결제 처리 중 내부 오류가 발생하여 결제가 자동 취소되었습니다.");
+        }
+
+        if (completedNow) {
+            clearCartQuietly(order.getId(), userId);
         }
 
         Order updatedOrder = fetchOrder(order.getId());
@@ -186,6 +207,33 @@ public class OrderService {
         PaymentService paymentService = paymentServiceFactory.getService(dto.getPaymentType());
         String approvalUrl = dto.getApprovalUrl().replace("{orderId}", order.getId().toString());
         return paymentService.ready(PaymentReadyRequestDTO.of(user, order, dto, approvalUrl));
+    }
+
+    /** 네이버는 paymentId, 토스는 paymentKey. 카카오는 준비 단계의 tid로 조회하므로 따로 저장할 값이 없다. */
+    private String resolvePgPaymentKey(OrderApproveDTO dto) {
+        if (dto.getPaymentId() != null && !dto.getPaymentId().isBlank()) {
+            return dto.getPaymentId();
+        }
+        return dto.getPaymentKey();
+    }
+
+    private boolean isPaidInDb(Long orderId) {
+        try {
+            return orderRepository.findStatusById(orderId)
+                    .map(status -> status == OrderStatus.PAID)
+                    .orElse(false);
+        } catch (Exception e) {
+            log.error("결제 상태 재확인 실패. orderId: {}", orderId, e);
+            return false;
+        }
+    }
+
+    private void clearCartQuietly(Long orderId, Long userId) {
+        try {
+            orderTxHandler.clearOrderedCartItems(orderId, userId);
+        } catch (Exception e) {
+            log.error("장바구니 정리 실패 (결제는 완료됨). orderId: {}", orderId, e);
+        }
     }
 
     private Order fetchOrder(Long orderId) {

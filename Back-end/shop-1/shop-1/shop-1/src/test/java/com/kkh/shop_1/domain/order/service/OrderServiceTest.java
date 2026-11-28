@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -45,6 +46,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -451,6 +453,142 @@ class OrderServiceTest {
                     .isInstanceOf(IllegalStateException.class);
 
             verify(paymentService).cancel(eq("kakao-tid-1"), anyString(), eq(order.getTotalAmount()));
+        }
+
+        @Test
+        @DisplayName("배치가 이미 취소한 주문이면 PG 승인을 부르지 않고 거절한다 (결제 후 환불 방지)")
+        void doApprove_CancelledOrder_RejectsWithoutCallingPg() throws InterruptedException {
+            // given
+            Long userId = 1L;
+            Long orderId = 1L;
+            OrderApproveDTO dto = new OrderApproveDTO();
+            dto.setOrderId(orderId.toString());
+            dto.setPaymentKey("toss-key-1");
+
+            Order order = buildOrder(orderId, 1);
+            ReflectionTestUtils.setField(order, "status", OrderStatus.CANCELLED);
+            ReflectionTestUtils.setField(order, "paymentType", PaymentType.TOSS_PAY);
+
+            stubApproveLock(orderId);
+            given(orderRepository.findByIdWithFetch(orderId)).willReturn(Optional.of(order));
+
+            // when & then
+            assertThatThrownBy(() -> orderService.approveOrder(dto, userId))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("결제 대기 중인 주문이 아닙니다");
+
+            verify(paymentServiceFactory, never()).getService(any());
+            verify(orderTxHandler, never()).recordPgPaymentKey(anyLong(), any());
+        }
+
+        @Test
+        @DisplayName("PG 승인 전에 결제 식별값(네이버 paymentId)을 먼저 저장한다")
+        void doApprove_RecordsPgPaymentKeyBeforePgApprove() throws InterruptedException {
+            // given
+            Long userId = 1L;
+            Long orderId = 1L;
+            OrderApproveDTO dto = new OrderApproveDTO();
+            dto.setOrderId(orderId.toString());
+            dto.setPaymentId("naver-payment-1");
+
+            Order order = buildOrder(orderId, 1);
+            ReflectionTestUtils.setField(order, "paymentType", PaymentType.NAVER_PAY);
+
+            stubApproveLock(orderId);
+            given(orderRepository.findByIdWithFetch(orderId)).willReturn(Optional.of(order));
+            given(paymentServiceFactory.getService(PaymentType.NAVER_PAY)).willReturn(paymentService);
+
+            // when
+            orderService.approveOrder(dto, userId);
+
+            // then
+            InOrder inOrder = inOrder(orderTxHandler, paymentService);
+            inOrder.verify(orderTxHandler).recordPgPaymentKey(orderId, "naver-payment-1");
+            inOrder.verify(paymentService).approve(any(PaymentApproveRequestDTO.class));
+            inOrder.verify(orderTxHandler).completeOrderPayment(orderId, userId);
+        }
+
+        @Test
+        @DisplayName("승인 전 상태 재확인(행 잠금)에서 거절되면 PG 승인을 부르지 않는다")
+        void doApprove_RecordPgKeyRejects_DoesNotCallPg() throws InterruptedException {
+            // given
+            Long userId = 1L;
+            Long orderId = 1L;
+            OrderApproveDTO dto = new OrderApproveDTO();
+            dto.setOrderId(orderId.toString());
+            dto.setPg_token("pg-token-1");
+
+            Order order = buildOrder(orderId, 1);
+            ReflectionTestUtils.setField(order, "paymentType", PaymentType.KAKAO_PAY);
+
+            stubApproveLock(orderId);
+            given(orderRepository.findByIdWithFetch(orderId)).willReturn(Optional.of(order));
+            given(paymentServiceFactory.getService(PaymentType.KAKAO_PAY)).willReturn(paymentService);
+            willThrow(new IllegalStateException("결제 대기 중인 주문이 아닙니다."))
+                    .given(orderTxHandler).recordPgPaymentKey(eq(orderId), any());
+
+            // when & then
+            assertThatThrownBy(() -> orderService.approveOrder(dto, userId))
+                    .isInstanceOf(IllegalStateException.class);
+
+            verify(paymentService, never()).approve(any());
+        }
+
+        @Test
+        @DisplayName("결제 완료 처리에서 예외가 났어도 DB가 이미 PAID면 PG 취소를 하지 않는다")
+        void doApprove_CompleteFailsButDbPaid_DoesNotCancel() throws InterruptedException {
+            // given
+            Long userId = 1L;
+            Long orderId = 1L;
+            OrderApproveDTO dto = new OrderApproveDTO();
+            dto.setOrderId(orderId.toString());
+            dto.setPg_token("pg-token-1");
+
+            Order order = buildOrder(orderId, 1);
+            ReflectionTestUtils.setField(order, "paymentType", PaymentType.KAKAO_PAY);
+
+            stubApproveLock(orderId);
+            given(orderRepository.findByIdWithFetch(orderId)).willReturn(Optional.of(order));
+            given(paymentServiceFactory.getService(PaymentType.KAKAO_PAY)).willReturn(paymentService);
+            given(paymentService.approve(any(PaymentApproveRequestDTO.class)))
+                    .willReturn(PaymentApproveResponseDTO.builder().success(true).cancelKey("kakao-tid-1").build());
+            willThrow(new RuntimeException("커밋 후 응답 유실"))
+                    .given(orderTxHandler).completeOrderPayment(orderId, userId);
+            given(orderRepository.findStatusById(orderId)).willReturn(Optional.of(OrderStatus.PAID));
+
+            // when
+            orderService.approveOrder(dto, userId);
+
+            // then
+            verify(paymentService, never()).cancel(anyString(), anyString(), any());
+        }
+
+        @Test
+        @DisplayName("이번 요청으로 결제 완료 처리했으면 장바구니를 별도 트랜잭션으로 정리하고, 정리 실패는 무시한다")
+        void doApprove_Completed_ClearsCartQuietly() throws InterruptedException {
+            // given
+            Long userId = 1L;
+            Long orderId = 1L;
+            OrderApproveDTO dto = new OrderApproveDTO();
+            dto.setOrderId(orderId.toString());
+            dto.setPg_token("pg-token-1");
+
+            Order order = buildOrder(orderId, 1);
+            ReflectionTestUtils.setField(order, "paymentType", PaymentType.KAKAO_PAY);
+
+            stubApproveLock(orderId);
+            given(orderRepository.findByIdWithFetch(orderId)).willReturn(Optional.of(order));
+            given(paymentServiceFactory.getService(PaymentType.KAKAO_PAY)).willReturn(paymentService);
+            given(orderTxHandler.completeOrderPayment(orderId, userId)).willReturn(true);
+            willThrow(new RuntimeException("장바구니 삭제 실패"))
+                    .given(orderTxHandler).clearOrderedCartItems(orderId, userId);
+
+            // when
+            orderService.approveOrder(dto, userId);
+
+            // then
+            verify(orderTxHandler).clearOrderedCartItems(orderId, userId);
+            verify(paymentService, never()).cancel(anyString(), anyString(), any());
         }
     }
 }

@@ -45,6 +45,14 @@ public class Order {
     @Column(name = "tid", unique = true)
     private String tid;
 
+    /**
+     * 승인 단계에서 PG가 돌려준 결제 식별값 (네이버 paymentId, 토스 paymentKey).
+     * PG 승인을 호출하기 "전에" 커밋해 두어야, 승인 직후 서버가 죽어도 정합성 배치가 이 값으로 PG 상태를 조회할 수 있다.
+     * (네이버는 준비 단계의 reserveId(tid)로는 결제 내역 조회가 되지 않는다.)
+     */
+    @Column(name = "pg_payment_key")
+    private String pgPaymentKey;
+
     @Builder(access = AccessLevel.PRIVATE)
     private Order(User user, Address address) {
         this.user = user;
@@ -71,6 +79,12 @@ public class Order {
     public void addOrderItem(OrderItem orderItem) {
         this.orderItems.add(orderItem);
         orderItem.assignOrder(this);
+    }
+
+    public void recordPgPaymentKey(String pgPaymentKey) {
+        if (pgPaymentKey != null && !pgPaymentKey.isBlank()) {
+            this.pgPaymentKey = pgPaymentKey;
+        }
     }
 
     public void completePayment(String tid) {

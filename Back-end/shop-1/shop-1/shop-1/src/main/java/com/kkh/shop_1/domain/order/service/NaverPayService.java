@@ -149,11 +149,21 @@ public class NaverPayService implements PaymentService {
      */
     @Override
     public PaymentStatus inquire(Order order) {
+        // 조회 키는 준비 단계의 reserveId(tid)가 아니라 승인 단계의 paymentId다. reserveId로 조회하면 항상
+        // InvalidPaymentId가 나와 실제로 결제된 주문까지 NOT_PAID로 판단(취소·재고 복구)하게 된다.
+        // paymentId는 승인 API 호출 "전에" 저장하므로, 저장된 값이 없다면 우리 쪽에서 승인을 호출한 적이 없다는 뜻이고
+        // 네이버페이는 가맹점 승인 호출 없이는 결제가 완료되지 않으므로 미결제로 본다.
+        String paymentId = order.getPgPaymentKey();
+        if (paymentId == null || paymentId.isBlank()) {
+            log.info("NaverPay 승인 시도 기록이 없는 주문이라 미결제로 판단합니다. reserveId={}", order.getTid());
+            return PaymentStatus.NOT_PAID;
+        }
+
         String url = String.format("%s/%s/naverpay/payments/v2/list/history", API_URL, partnerId);
 
         HttpHeaders headers = createHeaders();
         Map<String, String> params = new HashMap<>();
-        params.put("paymentId", order.getTid());
+        params.put("paymentId", paymentId);
         HttpEntity<Map<String, String>> entity = new HttpEntity<>(params, headers);
 
         try {
@@ -162,7 +172,7 @@ public class NaverPayService implements PaymentService {
 
             if (!isSuccess(responseBody)) {
                 // InvalidPaymentId 등: 승인된 적 없는 결제로 간주
-                log.warn("NaverPay Inquire Failed: reserveId={}, body={}", order.getTid(), responseBody);
+                log.warn("NaverPay Inquire Failed: reserveId={}, paymentId={}, body={}", order.getTid(), paymentId, responseBody);
                 return PaymentStatus.NOT_PAID;
             }
 

@@ -6,6 +6,7 @@ import com.kkh.shop_1.domain.order.entity.PaymentType;
 import com.kkh.shop_1.domain.order.repository.OrderRepository;
 import com.kkh.shop_1.domain.user.entity.Address;
 import com.kkh.shop_1.domain.user.entity.User;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -14,13 +15,17 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
@@ -45,6 +50,58 @@ class OrderReconciliationSchedulerTest {
 
     @Mock
     private PaymentService paymentService;
+
+    @Mock
+    private RedissonClient redissonClient;
+
+    @Mock
+    private RLock approveLock;
+
+    @BeforeEach
+    void setUp() throws InterruptedException {
+        // 기본: 승인 진행 중이 아닌 주문 (락 획득 성공)
+        given(redissonClient.getLock(anyString())).willReturn(approveLock);
+        given(approveLock.tryLock(0, TimeUnit.SECONDS)).willReturn(true);
+    }
+
+    @Test
+    @DisplayName("결제 승인이 진행 중인 주문(주문 락 보유 중)은 PG 조회 없이 이번 주기를 건너뛴다")
+    void reconcile_ApproveInProgress_Skips() throws InterruptedException {
+        // given
+        Order order = buildStuckOrder(6L, 100L);
+        given(orderRepository.findByStatusAndOrderDateBefore(eq(OrderStatus.PAYMENT_PENDING), any(LocalDateTime.class)))
+                .willReturn(List.of(order));
+        given(approveLock.tryLock(0, TimeUnit.SECONDS)).willReturn(false);
+
+        // when
+        scheduler.reconcileStuckOrders();
+
+        // then
+        verify(redissonClient).getLock("ORDER_APPROVE:6");
+        verify(paymentServiceFactory, never()).getService(any());
+        verify(orderTxHandler, never()).completeOrderPayment(anyLong(), anyLong());
+        verify(orderTxHandler, never()).cancelOrderPayment(anyLong());
+        verify(approveLock, never()).unlock();
+    }
+
+    @Test
+    @DisplayName("PAID로 복구하면 장바구니를 별도로 정리하고 주문 락을 해제한다")
+    void reconcile_PgPaid_ClearsCartAndUnlocks() {
+        // given
+        Order order = buildStuckOrder(7L, 100L);
+        given(orderRepository.findByStatusAndOrderDateBefore(eq(OrderStatus.PAYMENT_PENDING), any(LocalDateTime.class)))
+                .willReturn(List.of(order));
+        given(paymentServiceFactory.getService(PaymentType.TOSS_PAY)).willReturn(paymentService);
+        given(paymentService.inquire(order)).willReturn(PaymentStatus.PAID);
+        given(orderTxHandler.completeOrderPayment(7L, 100L)).willReturn(true);
+
+        // when
+        scheduler.reconcileStuckOrders();
+
+        // then
+        verify(orderTxHandler).clearOrderedCartItems(7L, 100L);
+        verify(approveLock).unlock();
+    }
 
     private Order buildStuckOrder(Long orderId, Long userId) {
         User user = mock(User.class);

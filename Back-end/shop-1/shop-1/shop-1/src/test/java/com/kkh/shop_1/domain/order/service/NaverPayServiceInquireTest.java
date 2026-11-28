@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -24,6 +25,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 @ExtendWith(MockitoExtension.class)
 class NaverPayServiceInquireTest {
@@ -45,7 +48,41 @@ class NaverPayServiceInquireTest {
     private Order buildOrder(String tid) {
         Order order = Order.create(mock(User.class), mock(Address.class));
         ReflectionTestUtils.setField(order, "tid", tid);
+        // 승인 단계에서 저장된 네이버 paymentId (조회 키)
+        order.recordPgPaymentKey("payment-of-" + tid);
         return order;
+    }
+
+    @Test
+    @DisplayName("조회 키로 reserveId(tid)가 아니라 승인 단계에서 저장한 paymentId를 보낸다")
+    void inquire_UsesStoredPaymentIdNotReserveId() {
+        // given
+        Order order = buildOrder("reserve-1");
+        given(restTemplate.postForEntity(any(String.class), any(HttpEntity.class), eq(Map.class)))
+                .willReturn(ResponseEntity.ok(successBody(List.of())));
+
+        // when
+        naverPayService.inquire(order);
+
+        // then
+        ArgumentCaptor<HttpEntity> captor = ArgumentCaptor.forClass(HttpEntity.class);
+        verify(restTemplate).postForEntity(any(String.class), captor.capture(), eq(Map.class));
+        assertThat((Map<String, String>) captor.getValue().getBody()).containsEntry("paymentId", "payment-of-reserve-1");
+    }
+
+    @Test
+    @DisplayName("저장된 paymentId가 없으면(승인 호출 전) PG 조회 없이 NOT_PAID로 판단한다")
+    void inquire_NoStoredPaymentId_NotPaidWithoutCallingPg() {
+        // given
+        Order order = Order.create(mock(User.class), mock(Address.class));
+        ReflectionTestUtils.setField(order, "tid", "reserve-1");
+
+        // when
+        PaymentStatus result = naverPayService.inquire(order);
+
+        // then
+        assertThat(result).isEqualTo(PaymentStatus.NOT_PAID);
+        verify(restTemplate, never()).postForEntity(any(String.class), any(HttpEntity.class), eq(Map.class));
     }
 
     private Map<String, Object> successBody(List<Map<String, Object>> list) {
