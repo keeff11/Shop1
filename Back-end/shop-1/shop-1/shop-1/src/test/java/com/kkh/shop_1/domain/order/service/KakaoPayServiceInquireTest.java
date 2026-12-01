@@ -1,6 +1,8 @@
 package com.kkh.shop_1.domain.order.service;
 
 import com.kkh.shop_1.domain.order.entity.Order;
+import com.kkh.shop_1.domain.order.entity.Payment;
+import com.kkh.shop_1.domain.order.entity.PaymentType;
 import com.kkh.shop_1.domain.user.entity.Address;
 import com.kkh.shop_1.domain.user.entity.User;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,8 +40,8 @@ class KakaoPayServiceInquireTest {
         ReflectionTestUtils.setField(kakaoPayService, "secretKey", "test_secret_dummy");
     }
 
-    private Order buildOrder(String tid) {
-        Order order = Order.create(mock(User.class), mock(Address.class));
+    private Payment buildOrder(String tid) {
+        Payment order = Payment.ready(Order.create(mock(User.class), mock(Address.class)), PaymentType.KAKAO_PAY, 10000);
         ReflectionTestUtils.setField(order, "tid", tid);
         return order;
     }
@@ -51,7 +53,7 @@ class KakaoPayServiceInquireTest {
     @DisplayName("status가 SUCCESS_PAYMENT면 PAID로 판단한다")
     void inquire_SuccessPayment_ReturnsPaid() {
         // given
-        Order order = buildOrder("tid-1");
+        Payment order = buildOrder("tid-1");
         given(restTemplate.postForEntity(any(String.class), any(HttpEntity.class), eq(Map.class)))
                 .willReturn(ResponseEntity.ok(Map.of("status", "SUCCESS_PAYMENT")));
 
@@ -66,7 +68,7 @@ class KakaoPayServiceInquireTest {
     @DisplayName("status가 READY면 아직 진행 중이므로 UNKNOWN으로 판단한다")
     void inquire_Ready_ReturnsUnknown() {
         // given
-        Order order = buildOrder("tid-2");
+        Payment order = buildOrder("tid-2");
         given(restTemplate.postForEntity(any(String.class), any(HttpEntity.class), eq(Map.class)))
                 .willReturn(ResponseEntity.ok(Map.of("status", "READY")));
 
@@ -81,7 +83,7 @@ class KakaoPayServiceInquireTest {
     @DisplayName("status가 QUIT_PAYMENT/CANCEL_PAYMENT 등이면 NOT_PAID로 판단한다")
     void inquire_QuitPayment_ReturnsNotPaid() {
         // given
-        Order order = buildOrder("tid-3");
+        Payment order = buildOrder("tid-3");
         given(restTemplate.postForEntity(any(String.class), any(HttpEntity.class), eq(Map.class)))
                 .willReturn(ResponseEntity.ok(Map.of("status", "QUIT_PAYMENT")));
 
@@ -96,7 +98,7 @@ class KakaoPayServiceInquireTest {
     @DisplayName("통신 자체가 실패하면 UNKNOWN으로 판단해 다음 주기에 재시도한다")
     void inquire_CommunicationError_ReturnsUnknown() {
         // given
-        Order order = buildOrder("tid-4");
+        Payment order = buildOrder("tid-4");
         given(restTemplate.postForEntity(any(String.class), any(HttpEntity.class), eq(Map.class)))
                 .willThrow(new RuntimeException("네트워크 오류"));
 

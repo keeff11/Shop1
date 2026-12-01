@@ -5,6 +5,8 @@ import com.kkh.shop_1.domain.order.dto.OrderApproveDTO;
 import com.kkh.shop_1.domain.order.dto.OrderDetailDTO;
 import com.kkh.shop_1.domain.order.dto.OrderRequestDTO;
 import com.kkh.shop_1.domain.order.dto.OrderResponseDTO;
+import com.kkh.shop_1.domain.order.dto.PaymentSessionRequestDTO;
+import com.kkh.shop_1.domain.order.dto.PaymentSessionResponseDTO;
 import com.kkh.shop_1.domain.order.service.OrderService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -24,7 +26,7 @@ public class OrderController {
 
     /**
      *
-     * 주문 생성
+     * 주문 생성 (재고 홀드). PG 결제창 정보는 결제 세션 생성 API가 돌려준다.
      *
      */
     @PostMapping("/create")
@@ -32,7 +34,22 @@ public class OrderController {
             @RequestBody OrderRequestDTO dto,
             @AuthenticationPrincipal Long userId
     ) {
-        OrderResponseDTO response = orderService.orderItems(userId, dto);
+        OrderResponseDTO response = orderService.holdOrder(userId, dto);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    /**
+     *
+     * 결제 세션 생성 (결제 시도). 결제 대기 중인 주문에 몇 번이든 다시 열 수 있다.
+     *
+     */
+    @PostMapping("/{orderId}/payments")
+    public ResponseEntity<ApiResponse<PaymentSessionResponseDTO>> openPaymentSession(
+            @PathVariable("orderId") Long orderId,
+            @RequestBody PaymentSessionRequestDTO dto,
+            @AuthenticationPrincipal Long userId
+    ) {
+        PaymentSessionResponseDTO response = orderService.openPaymentSession(userId, orderId, dto);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 

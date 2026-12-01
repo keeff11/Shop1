@@ -16,10 +16,6 @@ public class OrderRequestDTO {
 
     // ===== 아이템 정보 =====
     private List<ItemOrder> itemOrders;
-    private String approvalUrl;
-    private String cancelUrl;
-    private String failUrl;
-    private Integer totalAmount;
     // ===== 배송지 정보 =====
     private Long addressId;
     private String zipCode;

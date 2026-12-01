@@ -3,6 +3,8 @@
 import { useEffect, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { fetchApi } from "@/lib/api";
+import { startPayment, PaymentType } from "@/lib/payment";
+import { toast } from "sonner";
 
 interface OrderItemDTO {
   orderItemId: number;
@@ -29,16 +31,53 @@ interface OrderDetailDTO {
   tid: string;
   status: string;
   orderDate: string;
+  expiresAt?: string | null;   // 결제 대기(홀드) 주문이 이 시각까지 결제를 시작하지 않으면 만료된다
+  paymentType?: PaymentType | null;
   items: OrderItemDTO[];
   totalPrice: number;
   address: AddressDTO;
 }
+
+const STATUS_LABEL: Record<string, string> = {
+  PAYMENT_PENDING: "결제 대기",
+  APPROVING: "결제 확인 중",
+  PAID: "결제완료",
+  EXPIRED: "결제 기한 만료",
+  CANCELLED: "주문 취소",
+  SHIPPING: "배송 중",
+  DELIVERED: "배송 완료",
+};
+
+const PAYMENT_OPTIONS: { type: PaymentType; label: string }[] = [
+  { type: "KAKAO_PAY", label: "카카오페이" },
+  { type: "NAVER_PAY", label: "네이버페이" },
+  { type: "TOSS_PAY", label: "토스페이" },
+];
 
 export default function OrderDetailPage() {
   const { orderId } = useParams();
   const router = useRouter();
   const [order, setOrder] = useState<OrderDetailDTO | null>(null);
   const [loading, setLoading] = useState(true);
+  const [paying, setPaying] = useState(false);
+
+  const handleRetryPayment = async (type: PaymentType) => {
+    if (!order) return;
+    setPaying(true);
+    try {
+      // 주문(재고 홀드)은 그대로 두고 결제 세션만 새로 연다
+      await startPayment(order.orderId, type);
+    } catch (err: any) {
+      console.error(err);
+      if (err.code === "USER_CANCEL") {
+        toast.info("결제를 취소했습니다.");
+      } else {
+        toast.error(err.message || "결제 요청 중 오류가 발생했습니다.");
+      }
+      setPaying(false);
+      fetchOrder();
+    }
+  };
 
   /**
    * 주문 상세 정보를 서버에서 새로 가져오는 함수
@@ -102,13 +141,55 @@ export default function OrderDetailPage() {
         {/* 주문 상태 헤더 */}
         <div className="text-center mb-10">
           <p className="text-blue-600 font-bold text-sm mb-2">
-            {order.status === 'PAID' ? '결제완료' : order.status}
+            {STATUS_LABEL[order.status] ?? order.status}
           </p>
           <h1 className="text-3xl font-black text-gray-900 mb-2">주문 상세 내역</h1>
           <p className="text-gray-400 text-sm">
             주문번호 {order.orderId}  |  {new Date(order.orderDate).toLocaleString('ko-KR')}
           </p>
         </div>
+
+        {/* 결제 대기(홀드) 주문: 결제창에서 이탈했거나 승인이 거절돼도 재고가 잡혀 있는 동안 다시 결제할 수 있다 */}
+        {order.status === "PAYMENT_PENDING" && (
+          <div className="mb-5 bg-amber-50 border border-amber-100 rounded-3xl p-6">
+            <p className="font-bold text-amber-700 mb-1">결제가 아직 완료되지 않았습니다</p>
+            <p className="text-sm text-amber-600 mb-4">
+              {order.expiresAt
+                ? `${new Date(order.expiresAt).toLocaleString('ko-KR')}까지 결제하지 않으면 주문이 자동으로 취소됩니다.`
+                : "잠시 후 주문이 자동으로 취소될 수 있습니다."}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {PAYMENT_OPTIONS.map(({ type, label }) => (
+                <button
+                  key={type}
+                  disabled={paying}
+                  onClick={() => handleRetryPayment(type)}
+                  className={`px-5 py-2.5 rounded-full text-sm font-bold transition disabled:opacity-50 ${
+                    order.paymentType === type
+                      ? "bg-black text-white"
+                      : "bg-white text-gray-800 border border-gray-200 hover:bg-gray-50"
+                  }`}
+                >
+                  {label}로 결제
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {order.status === "APPROVING" && (
+          <div className="mb-5 bg-blue-50 border border-blue-100 rounded-3xl p-6">
+            <p className="font-bold text-blue-700 mb-1">결제 결과를 확인하고 있습니다</p>
+            <p className="text-sm text-blue-600">결제사 응답을 확인하는 중입니다. 1~2분 뒤 새로고침하면 결과가 반영됩니다.</p>
+          </div>
+        )}
+
+        {order.status === "EXPIRED" && (
+          <div className="mb-5 bg-gray-50 border border-gray-100 rounded-3xl p-6">
+            <p className="font-bold text-gray-700 mb-1">결제 기한이 지나 주문이 취소되었습니다</p>
+            <p className="text-sm text-gray-500">결제된 금액은 없습니다. 다시 주문해주세요.</p>
+          </div>
+        )}
 
         <div className="space-y-5">
           {/* 1. 상품 리스트 카드 */}

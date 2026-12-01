@@ -57,6 +57,10 @@ export default function OrdersPage() {
       case "PAYMENT_PENDING":
       case "결제대기":
         return "bg-amber-50 text-amber-600 border-amber-100";
+      case "APPROVING":
+        return "bg-sky-50 text-sky-600 border-sky-100";
+      case "EXPIRED":
+        return "bg-gray-50 text-gray-400 border-gray-100";
       default:
         return "bg-gray-50 text-gray-600 border-gray-100";
     }
@@ -130,7 +134,9 @@ export default function OrdersPage() {
                     <span className={`px-4 py-1.5 rounded-xl text-xs font-black border ${getStatusStyle(order.status)}`}>
                       {order.status === 'PAID' ? '결제완료' : 
                        order.status === 'CANCELLED' ? '취소됨' : 
-                       order.status === 'PAYMENT_PENDING' ? '결제대기' : order.status}
+                       order.status === 'PAYMENT_PENDING' ? '결제대기' :
+                       order.status === 'APPROVING' ? '결제확인중' :
+                       order.status === 'EXPIRED' ? '기한만료' : order.status}
                     </span>
                   </div>
                   <div className="text-right">

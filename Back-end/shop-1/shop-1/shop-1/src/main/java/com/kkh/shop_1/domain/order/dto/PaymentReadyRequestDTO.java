@@ -25,26 +25,27 @@ public class PaymentReadyRequestDTO {
     private String cancelUrl;
     private String failUrl;
 
-    public static PaymentReadyRequestDTO of(User user, Order order, OrderRequestDTO requestDTO, String approvalUrl) {
+    public static PaymentReadyRequestDTO of(User user, Order order, PaymentType paymentType,
+                                            String approvalUrl, String cancelUrl, String failUrl) {
         return PaymentReadyRequestDTO.builder()
-                .paymentType(requestDTO.getPaymentType())
+                .paymentType(paymentType)
                 .partnerOrderId(order.getId().toString())
                 .partnerUserId(user.getId().toString())
                 .itemName(generateItemName(order))
                 .quantity(order.getTotalQuantity())
                 .totalAmount(order.getTotalAmount())
                 .approvalUrl(approvalUrl)
-                .cancelUrl(requestDTO.getCancelUrl())
-                .failUrl(requestDTO.getFailUrl())
+                .cancelUrl(cancelUrl)
+                .failUrl(failUrl)
                 .build();
     }
 
     /**
      *
-     * (Private) 결제창에 표시될 상품명 생성
+     * 결제창에 표시될 상품명 생성
      *
      */
-    private static String generateItemName(Order order) {
+    public static String generateItemName(Order order) {
         List<OrderItem> items = order.getOrderItems();
         if (items.isEmpty()) {
             return "주문 상품";

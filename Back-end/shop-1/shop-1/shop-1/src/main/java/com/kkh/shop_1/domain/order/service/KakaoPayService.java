@@ -1,7 +1,7 @@
 package com.kkh.shop_1.domain.order.service;
 
 import com.kkh.shop_1.domain.order.dto.*;
-import com.kkh.shop_1.domain.order.entity.Order;
+import com.kkh.shop_1.domain.order.entity.Payment;
 import com.kkh.shop_1.domain.order.entity.PaymentType;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -9,6 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.HashMap;
@@ -78,6 +79,10 @@ public class KakaoPayService implements PaymentService {
 
             log.info("KakaoPay Approve Success: TID={}", body.get("tid"));
             return PaymentApproveResponseDTO.builder().success(true).cancelKey(req.getTid()).build();
+        } catch (HttpClientErrorException e) {
+            // 4xx: 카카오가 요청을 처리하지 않고 거절했다 (잘못된 pg_token, 만료된 tid 등)
+            log.error("KakaoPay Approve Declined (HTTP {}): {}", e.getStatusCode(), e.getResponseBodyAsString());
+            throw new PaymentDeclinedException("카카오페이가 결제를 승인하지 않았습니다.", e);
         } catch (Exception e) {
             log.error("KakaoPay Approve Failed: {}", e.getMessage());
             throw new RuntimeException("결제 승인 과정에서 오류가 발생했습니다.", e);
@@ -92,12 +97,12 @@ public class KakaoPayService implements PaymentService {
      * (GET으로 보내면 -404 "리소스 미존재" 응답).
      */
     @Override
-    public PaymentStatus inquire(Order order) {
+    public PaymentStatus inquire(Payment payment) {
         HttpHeaders headers = createHeaders();
 
         Map<String, String> params = new HashMap<>();
         params.put("cid", cid);
-        params.put("tid", order.getTid());
+        params.put("tid", payment.getTid());
 
         HttpEntity<Map<String, String>> entity = new HttpEntity<>(params, headers);
 
@@ -117,7 +122,7 @@ public class KakaoPayService implements PaymentService {
             return PaymentStatus.NOT_PAID;
 
         } catch (Exception e) {
-            log.error("카카오페이 결제 상태 조회 실패. tid={}", order.getTid(), e);
+            log.error("카카오페이 결제 상태 조회 실패. tid={}", payment.getTid(), e);
             return PaymentStatus.UNKNOWN;
         }
     }

@@ -1,6 +1,8 @@
 package com.kkh.shop_1.domain.order.service;
 
 import com.kkh.shop_1.domain.order.entity.Order;
+import com.kkh.shop_1.domain.order.entity.Payment;
+import com.kkh.shop_1.domain.order.entity.PaymentType;
 import com.kkh.shop_1.domain.user.entity.Address;
 import com.kkh.shop_1.domain.user.entity.User;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,8 +41,8 @@ class TossPayServiceInquireTest {
         ReflectionTestUtils.setField(tossPayService, "secretKey", "test_sk_dummy");
     }
 
-    private Order buildOrder(String tid) {
-        Order order = Order.create(mock(User.class), mock(Address.class));
+    private Payment buildOrder(String tid) {
+        Payment order = Payment.ready(Order.create(mock(User.class), mock(Address.class)), PaymentType.TOSS_PAY, 10000);
         ReflectionTestUtils.setField(order, "tid", tid);
         return order;
     }
@@ -49,7 +51,7 @@ class TossPayServiceInquireTest {
     @DisplayName("status가 DONE이면 PAID로 판단한다")
     void inquire_Done_ReturnsPaid() {
         // given
-        Order order = buildOrder("ORDER_123");
+        Payment order = buildOrder("ORDER_123");
         Map<String, Object> body = Map.of("status", "DONE");
         given(restTemplate.exchange(eq("https://api.tosspayments.com/v1/payments/orders/ORDER_123"),
                 eq(HttpMethod.GET), any(), eq(Map.class)))
@@ -66,7 +68,7 @@ class TossPayServiceInquireTest {
     @DisplayName("status가 CANCELED/EXPIRED 등이면 NOT_PAID로 판단한다")
     void inquire_Canceled_ReturnsNotPaid() {
         // given
-        Order order = buildOrder("ORDER_456");
+        Payment order = buildOrder("ORDER_456");
         Map<String, Object> body = Map.of("status", "CANCELED");
         given(restTemplate.exchange(any(String.class), eq(HttpMethod.GET), any(), eq(Map.class)))
                 .willReturn(ResponseEntity.ok(body));
@@ -82,7 +84,7 @@ class TossPayServiceInquireTest {
     @DisplayName("status가 READY/IN_PROGRESS 등 진행 중이면 UNKNOWN으로 판단해 다음 주기로 넘긴다")
     void inquire_InProgress_ReturnsUnknown() {
         // given
-        Order order = buildOrder("ORDER_789");
+        Payment order = buildOrder("ORDER_789");
         Map<String, Object> body = Map.of("status", "IN_PROGRESS");
         given(restTemplate.exchange(any(String.class), eq(HttpMethod.GET), any(), eq(Map.class)))
                 .willReturn(ResponseEntity.ok(body));
@@ -98,7 +100,7 @@ class TossPayServiceInquireTest {
     @DisplayName("토스에 해당 orderId 자체가 없으면(404) 결제된 적 없는 것으로 판단한다")
     void inquire_NotFound_ReturnsNotPaid() {
         // given
-        Order order = buildOrder("ORDER_NEVER_APPROVED");
+        Payment order = buildOrder("ORDER_NEVER_APPROVED");
         given(restTemplate.exchange(any(String.class), eq(HttpMethod.GET), any(), eq(Map.class)))
                 .willThrow(HttpClientErrorException.NotFound.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null));
 
@@ -113,7 +115,7 @@ class TossPayServiceInquireTest {
     @DisplayName("통신 자체가 실패하면 UNKNOWN으로 판단해 다음 주기에 재시도한다")
     void inquire_CommunicationError_ReturnsUnknown() {
         // given
-        Order order = buildOrder("ORDER_ERR");
+        Payment order = buildOrder("ORDER_ERR");
         given(restTemplate.exchange(any(String.class), eq(HttpMethod.GET), any(), eq(Map.class)))
                 .willThrow(new RuntimeException("네트워크 오류"));
 

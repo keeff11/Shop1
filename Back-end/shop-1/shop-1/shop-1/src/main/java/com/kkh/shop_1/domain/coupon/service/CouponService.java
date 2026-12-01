@@ -122,8 +122,33 @@ public class CouponService {
         if (userCoupon.isUsed()) {
             throw new IllegalStateException("이미 사용된 쿠폰입니다. ID: " + couponId);
         }
+        if (userCoupon.getReservedOrderId() != null) {
+            throw new IllegalStateException("결제 대기 중인 다른 주문에서 사용 중인 쿠폰입니다. ID: " + couponId);
+        }
 
         return userCoupon;
+    }
+
+    /**
+     *
+     * 주문(홀드) 생성 시 쿠폰 예약 (동시성 제어: 비관적 락). 같은 쿠폰을 두 주문이 동시에 잡지 못하게 한다.
+     *
+     */
+    public void reserveUserCoupon(Long userCouponId, Long orderId) {
+        UserCoupon userCoupon = userCouponRepository.findByIdWithPessimisticLock(userCouponId)
+                .orElseThrow(() -> new IllegalArgumentException("보유 쿠폰을 찾을 수 없습니다. ID: " + userCouponId));
+
+        userCoupon.reserve(orderId);
+    }
+
+    /**
+     *
+     * 홀드 만료 시 쿠폰 예약 해제. 이 주문이 잡고 있던 예약만 푼다.
+     *
+     */
+    public void releaseUserCoupon(Long userCouponId, Long orderId) {
+        userCouponRepository.findByIdWithPessimisticLock(userCouponId)
+                .ifPresent(userCoupon -> userCoupon.release(orderId));
     }
 
     /**

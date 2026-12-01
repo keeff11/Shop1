@@ -1,7 +1,7 @@
 package com.kkh.shop_1.domain.order.service;
 
 import com.kkh.shop_1.domain.order.dto.*;
-import com.kkh.shop_1.domain.order.entity.Order;
+import com.kkh.shop_1.domain.order.entity.Payment;
 import com.kkh.shop_1.domain.order.entity.PaymentType;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -72,11 +72,12 @@ public class TossPayService implements PaymentService {
                     return PaymentApproveResponseDTO.builder().success(true).cancelKey(req.getPaymentKey()).build();
                 }
                 log.error("토스 중복 주문번호 응답이지만 결제 완료 상태가 아닙니다. orderId={}, status={}", req.getTid(), status);
-                throw new RuntimeException("토스 에러: 이미 처리된 주문번호입니다. (status=" + status + ")");
+                throw new PaymentDeclinedException("토스 에러: 이미 처리된 주문번호입니다. (status=" + status + ")");
             }
 
+            // 4xx: 토스가 승인하지 않았다 (잘못된 paymentKey, 금액 불일치, 인증 만료 등)
             log.error("토스 결제 승인 실패 (HTTP {}): {}", e.getStatusCode(), errorBody);
-            throw new RuntimeException("토스 에러: " + errorBody);
+            throw new PaymentDeclinedException("토스 에러: " + errorBody, e);
         } catch (Exception e) {
             log.error("시스템 에러: {}", e.getMessage());
             throw new RuntimeException("결제 승인 중 알 수 없는 오류 발생", e);
@@ -89,8 +90,8 @@ public class TossPayService implements PaymentService {
      * https://docs.tosspayments.com/reference#단건-결제-조회 (orderId로 조회)
      */
     @Override
-    public PaymentStatus inquire(Order order) {
-        return inquireByOrderId(order.getTid());
+    public PaymentStatus inquire(Payment payment) {
+        return inquireByOrderId(payment.getTid());
     }
 
     private PaymentStatus inquireByOrderId(String tossOrderId) {
