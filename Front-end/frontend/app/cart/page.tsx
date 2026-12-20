@@ -9,7 +9,7 @@ interface CartItem {
   itemName: string;
   price: number;
   quantity: number;
-  imageUrl?: string;
+  itemImage?: string;
 }
 
 interface ApiResponse {
@@ -58,7 +58,7 @@ export default function CartPage() {
         itemName: item.itemName, // 결제 페이지 표시용
         price: item.price,       // 결제 페이지 표시용
         quantity: item.quantity,
-        imageUrl: item.imageUrl,
+        imageUrl: item.itemImage,
       }));
 
     sessionStorage.setItem(
@@ -92,8 +92,8 @@ export default function CartPage() {
                     onChange={() => toggleSelectItem(item.itemId)}
                     className="w-5 h-5 accent-gray-800"
                   />
-                  {item.imageUrl && (
-                    <img src={item.imageUrl} alt={item.itemName} className="w-20 h-20 object-cover rounded-lg" />
+                  {item.itemImage && (
+                    <img src={item.itemImage} alt={item.itemName} className="w-20 h-20 object-cover rounded-lg" />
                   )}
                   <div className="flex-1">
                     <div className="font-bold text-lg">{item.itemName}</div>
