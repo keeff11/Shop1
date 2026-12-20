@@ -40,7 +40,7 @@ export default function PaymentsScreen() {
   const [detailAddress, setDetailAddress] = useState('');
   
   // 결제 수단 관리 (카카오, 네이버, 토스 등)
-  const [paymentMethod, setPaymentMethod] = useState<'KAKAO' | 'NAVER' | 'TOSS'>('KAKAO');
+  const [paymentMethod, setPaymentMethod] = useState<'KAKAO_PAY' | 'NAVER_PAY' | 'TOSS_PAY'>('KAKAO_PAY');
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -78,20 +78,18 @@ export default function PaymentsScreen() {
         zipCode: "12345", // 우편번호 검색 API(다음 주소 등)는 별도의 WebView나 모듈 연동 필요
       };
 
-      // 백엔드 API 호출 (실제 결제 준비 요청)
-      // res.data 에 redirect_url 이 담겨오면 웹뷰를 띄우거나 Linking.openURL로 넘겨야 함
-      const res = await fetchApi<any>("/order/create", {
+      // 주문 생성은 재고만 잡아 둔다. 앱에는 결제창(POST /orders/{orderId}/payments) 연동이 아직 없다.
+      const res = await fetchApi<{ data: { orderId: number } }>("/orders/create", {
         method: "POST",
         body: JSON.stringify(orderPayload)
       });
 
-      // 임시로 성공 처리
-      Alert.alert("성공", "주문이 완료되었습니다!", [
-        { text: "확인", onPress: () => router.replace('/(tabs)') }
+      Alert.alert("주문 접수", "아직 결제 전입니다. 15분 안에 웹의 주문 상세에서 결제해 주세요. 시간이 지나면 주문이 만료됩니다.", [
+        { text: "확인", onPress: () => router.replace(`/orders/detail/${res.data.orderId}`) }
       ]);
       
-    } catch (err) {
-      Alert.alert("오류", "결제 처리 중 문제가 발생했습니다.");
+    } catch (err: any) {
+      Alert.alert("오류", err.message || "주문 중 문제가 발생했습니다.");
     } finally {
       setLoading(false);
     }
@@ -160,7 +158,7 @@ export default function PaymentsScreen() {
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>결제 수단</Text>
             <View style={styles.paymentMethods}>
-              {(['KAKAO', 'NAVER', 'TOSS'] as const).map(method => (
+              {(['KAKAO_PAY', 'NAVER_PAY', 'TOSS_PAY'] as const).map(method => (
                 <TouchableOpacity 
                   key={method}
                   style={[styles.methodBtn, paymentMethod === method && styles.activeMethodBtn]}
@@ -172,7 +170,7 @@ export default function PaymentsScreen() {
                     color={paymentMethod === method ? "#000" : "#d1d5db"} 
                   />
                   <Text style={[styles.methodText, paymentMethod === method && styles.activeMethodText]}>
-                    {method === 'KAKAO' ? '카카오페이' : method === 'NAVER' ? '네이버페이' : '토스페이'}
+                    {method === 'KAKAO_PAY' ? '카카오페이' : method === 'NAVER_PAY' ? '네이버페이' : '토스페이'}
                   </Text>
                 </TouchableOpacity>
               ))}
@@ -195,7 +193,7 @@ export default function PaymentsScreen() {
             disabled={loading}
           >
             <Text style={styles.payBtnText}>
-              {loading ? "처리중..." : `${totalPrice.toLocaleString()}원 결제하기`}
+              {loading ? "처리중..." : `${totalPrice.toLocaleString()}원 주문하기`}
             </Text>
           </TouchableOpacity>
         </View>

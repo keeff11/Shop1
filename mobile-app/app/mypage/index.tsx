@@ -65,7 +65,7 @@ export default function MyPageScreen() {
       return Alert.alert("알림", "비밀번호를 모두 입력해주세요.");
     }
     try {
-      await fetchApi("/user/password", {
+      await fetchApi("/user/my/password", {
         method: "PATCH",
         body: JSON.stringify({ currentPassword, newPassword }),
       });

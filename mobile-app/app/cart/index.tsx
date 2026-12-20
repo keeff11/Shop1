@@ -16,14 +16,14 @@ import { fetchApi } from '../../lib/api';
 
 const DEFAULT_IMAGE_URI = "https://via.placeholder.com/150?text=No+Image";
 
-// API 응답 타입 정의 (웹 버전을 바탕으로 유추된 구조)
+// API 응답 타입 (백엔드 CartItemResponseDTO)
 interface CartItem {
   cartItemId: number; // 장바구니 항목의 고유 ID
   itemId: number;     // 실제 상품 ID
   itemName: string;
   price: number;
   quantity: number;
-  imageUrl?: string;
+  itemImage?: string;
 }
 
 interface ApiResponse<T> {
@@ -39,8 +39,7 @@ export default function CartScreen() {
   const fetchCartItems = async () => {
     try {
       setLoading(true);
-      // 백엔드 API 경로가 다를 경우 여기에 맞게 수정하세요 (예: /cart/items 또는 /cart)
-      const res = await fetchApi<ApiResponse<CartItem[]>>("/cart"); 
+      const res = await fetchApi<ApiResponse<CartItem[]>>("/cart/list");
       
       if (res && res.data) {
         setCartItems(res.data);
@@ -61,7 +60,7 @@ export default function CartScreen() {
   }, []);
 
   // 장바구니 항목 삭제
-  const handleRemoveItem = (cartItemId: number) => {
+  const handleRemoveItem = (itemId: number) => {
     Alert.alert("상품 삭제", "장바구니에서 이 상품을 삭제하시겠습니까?", [
       { text: "취소", style: "cancel" },
       { 
@@ -69,8 +68,8 @@ export default function CartScreen() {
         style: "destructive", 
         onPress: async () => {
           try {
-            await fetchApi(`/cart/${cartItemId}`, { method: "DELETE" });
-            setCartItems(prev => prev.filter(item => item.cartItemId !== cartItemId));
+            await fetchApi(`/cart/remove/${itemId}`, { method: "POST" });
+            setCartItems(prev => prev.filter(item => item.itemId !== itemId));
           } catch (err) {
             Alert.alert("오류", "상품 삭제에 실패했습니다.");
           }
@@ -80,21 +79,25 @@ export default function CartScreen() {
   };
 
   // 수량 변경 로직 (+, -)
-  const handleQuantityChange = async (cartItemId: number, currentQuantity: number, change: number) => {
+  const handleQuantityChange = async (itemId: number, currentQuantity: number, change: 1 | -1) => {
     const newQuantity = currentQuantity + change;
     if (newQuantity < 1) return;
 
     // UI 먼저 업데이트 (Optimistic Update)
     setCartItems(prev => 
-      prev.map(item => item.cartItemId === cartItemId ? { ...item, quantity: newQuantity } : item)
+      prev.map(item => item.itemId === itemId ? { ...item, quantity: newQuantity } : item)
     );
 
     try {
-      // 서버에 수량 업데이트 반영 (API 경로 및 데이터 형식은 백엔드에 맞게 조정 필요)
-      await fetchApi(`/cart/${cartItemId}/update`, {
-        method: "PUT",
-        body: JSON.stringify({ quantity: newQuantity })
-      });
+      // 백엔드는 수량을 1개씩 늘리고 줄이는 API를 제공한다.
+      if (change > 0) {
+        await fetchApi("/cart/add", {
+          method: "POST",
+          body: JSON.stringify({ itemId, quantity: 1 })
+        });
+      } else {
+        await fetchApi(`/cart/decrease/${itemId}`, { method: "POST" });
+      }
     } catch (err) {
       console.error(err);
       Alert.alert("오류", "수량 변경에 실패했습니다.");
@@ -118,7 +121,7 @@ export default function CartScreen() {
         quantity: item.quantity,
         itemName: item.itemName,
         price: item.price,
-        imageUrl: item.imageUrl || DEFAULT_IMAGE_URI
+        imageUrl: item.itemImage || DEFAULT_IMAGE_URI
       })),
       addressId: null, zipCode: "", roadAddress: "", detailAddress: "", recipientName: "", recipientPhone: "",
     };
@@ -163,14 +166,14 @@ export default function CartScreen() {
             {cartItems.map((item) => (
               <View key={item.cartItemId} style={styles.cartItem}>
                 <Image 
-                  source={{ uri: item.imageUrl || DEFAULT_IMAGE_URI }} 
+                  source={{ uri: item.itemImage || DEFAULT_IMAGE_URI }} 
                   style={styles.itemImage} 
                 />
                 
                 <View style={styles.itemDetails}>
                   <View style={styles.itemHeader}>
                     <Text style={styles.itemName} numberOfLines={2}>{item.itemName}</Text>
-                    <TouchableOpacity onPress={() => handleRemoveItem(item.cartItemId)}>
+                    <TouchableOpacity onPress={() => handleRemoveItem(item.itemId)}>
                       <Ionicons name="close" size={22} color="#9ca3af" />
                     </TouchableOpacity>
                   </View>
@@ -180,7 +183,7 @@ export default function CartScreen() {
                   <View style={styles.quantityContainer}>
                     <TouchableOpacity 
                       style={styles.qtyBtn} 
-                      onPress={() => handleQuantityChange(item.cartItemId, item.quantity, -1)}
+                      onPress={() => handleQuantityChange(item.itemId, item.quantity, -1)}
                       disabled={item.quantity <= 1}
                     >
                       <Ionicons name="remove" size={16} color={item.quantity <= 1 ? "#d1d5db" : "#111"} />
@@ -188,7 +191,7 @@ export default function CartScreen() {
                     <Text style={styles.qtyText}>{item.quantity}</Text>
                     <TouchableOpacity 
                       style={styles.qtyBtn}
-                      onPress={() => handleQuantityChange(item.cartItemId, item.quantity, 1)}
+                      onPress={() => handleQuantityChange(item.itemId, item.quantity, 1)}
                     >
                       <Ionicons name="add" size={16} color="#111" />
                     </TouchableOpacity>

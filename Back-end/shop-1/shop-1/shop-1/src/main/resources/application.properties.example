@@ -1,5 +1,8 @@
 spring.application.name=Shop1
 
+# Local secrets: values in .env.local (gitignored) fill the ${VAR} placeholders below
+spring.config.import=optional:file:./.env.local[.properties]
+
 # jwt
 jwt.secret.key=${JWT_SECRET_KEY}
 
