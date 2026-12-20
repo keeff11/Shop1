@@ -26,7 +26,7 @@ export default function MyPageEditScreen() {
   const [isChecked, setIsChecked] = useState(true);
 
   useEffect(() => {
-    fetchApi<any>("/user/me")
+    fetchApi<any>("/user/my")
       .then((response) => {
         const userData = response.data || response; 
         setNickname(userData.nickname);

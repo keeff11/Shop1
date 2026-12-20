@@ -61,7 +61,7 @@ export default function OrderDetailScreen() {
         
         {/* 헤더 */}
         <View style={styles.header}>
-          <Text style={styles.statusText}>{order.status === 'PAID' ? '결제완료' : order.status}</Text>
+          <Text style={styles.statusText}>{order.status === 'PAID' ? '결제완료' : order.status === 'PAYMENT_PENDING' ? '결제대기' : order.status}</Text>
           <Text style={styles.title}>주문 상세 내역</Text>
           <Text style={styles.subText}>주문번호 {order.orderId} | {new Date(order.orderDate).toLocaleString('ko-KR')}</Text>
         </View>
