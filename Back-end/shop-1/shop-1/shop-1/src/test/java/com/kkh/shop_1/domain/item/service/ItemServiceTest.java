@@ -28,6 +28,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -157,9 +158,11 @@ class ItemServiceTest {
                     .quantity(10)
                     .itemCategory(ItemCategory.ELECTRONICS)
                     .seller(seller)
+                    .status(ItemStatus.SELLING)
                     .build();
 
             ReflectionTestUtils.setField(item, "id", itemId);
+            ReflectionTestUtils.setField(item, "createdAt", LocalDateTime.now());
 
             given(itemRepository.findById(itemId)).willReturn(Optional.of(item));
 
@@ -196,7 +199,7 @@ class ItemServiceTest {
             Long sellerId = 1L;
 
             User seller = mock(User.class);
-            ReflectionTestUtils.setField(seller, "id", sellerId);
+            given(seller.getId()).willReturn(sellerId);
 
             Item item = Item.builder()
                     .name("기존상품")
@@ -235,7 +238,7 @@ class ItemServiceTest {
             Long sellerId = 1L;
 
             User seller = mock(User.class);
-            ReflectionTestUtils.setField(seller, "id", sellerId);
+            given(seller.getId()).willReturn(sellerId);
 
             Item item = Item.builder()
                     .name("기존상품")
@@ -304,7 +307,7 @@ class ItemServiceTest {
             Long otherUserId = 2L;
 
             User seller = mock(User.class);
-            ReflectionTestUtils.setField(seller, "id", ownerId);
+            given(seller.getId()).willReturn(ownerId);
 
             Item item = Item.builder()
                     .name("기존상품")
@@ -337,7 +340,7 @@ class ItemServiceTest {
             Long sellerId = 1L;
 
             User seller = mock(User.class);
-            ReflectionTestUtils.setField(seller, "id", sellerId);
+            given(seller.getId()).willReturn(sellerId);
 
             Item item = Item.builder()
                     .name("삭제될상품")
@@ -379,7 +382,7 @@ class ItemServiceTest {
             Long otherUserId = 2L;
 
             User seller = mock(User.class);
-            ReflectionTestUtils.setField(seller, "id", ownerId);
+            given(seller.getId()).willReturn(ownerId);
 
             Item item = Item.builder()
                     .name("삭제될상품")
