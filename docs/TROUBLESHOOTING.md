@@ -14,26 +14,20 @@ Shop1 프로젝트 개발 및 운영 과정에서 발생한 주요 기술적 이
 
 ### 2. 원인 분석 (Root Cause Analysis)
 
-* **Docker Volume 영속성:** `docker compose down` 명령어는 컨테이너만 삭제할 뿐, 데이터베이스의 데이터가 저장된 Volume(`shop1-db-data`)은 유지함. 이로 인해 DB가 초기화되지 않고 기존 데이터를 유지한 채 재시작됨.
+* **DB 데이터 영속성:** `docker compose down` 명령어는 컨테이너만 삭제할 뿐, MySQL 데이터가 저장된 호스트 폴더(`./mysql_data`, bind mount)는 유지함. 이로 인해 DB가 초기화되지 않고 기존 데이터를 유지한 채 재시작됨.
 * **방어 로직의 역설:** `DataInitializer` 클래스 내 `if (userRepository.count() > 0) return;` 로직이 잔존 데이터 때문에 항상 `true`가 되어 초기화 코드가 실행되지 않음.
 * **이미지 캐싱:** 단순 리소스 파일(`json`) 변경 시 Docker 빌드 과정에서 기존 레이어를 캐시로 사용하여 변경 사항이 이미지에 포함되지 않는 경우가 발생.
 
 ### 3. 해결 과정 (Solution)
 
-* **배포 스크립 고도화:** 데이터 초기화가 필요한 배포 시점에는 Volume까지 명시적으로 삭제하도록 스크립트 수정.
-```bash
-# 기존: sudo docker compose down
-# 변경: sudo docker compose down -v  (Volume 삭제 옵션 추가)
-
-```
-
-
+* **배포 스크립트의 `-v` 옵션과 한계:** 배포 스크립트는 `sudo docker compose down -v`를 사용함. 다만 `-v`는 Docker가 관리하는 볼륨(`es_data`)만 삭제하고 bind mount인 `./mysql_data`는 지우지 않음.
+* **DB 초기화 방법:** DB까지 초기화하려면 컨테이너를 내린 뒤 서버의 `mysql_data` 폴더를 따로 비워야 함. 이 작업은 배포 스크립트에 포함돼 있지 않음.
 * **강제 재빌드 적용:** `--build` 및 `--no-cache` 옵션을 활용하여 최신 소스코드와 리소스 파일이 확실하게 이미지에 포함되도록 조치.
 * **운영 전략 수립:** 초기화 이후 운영 단계에서는 데이터 보존을 위해 `update` 전략으로 전환하고, `application.properties` 주입 방식을 GitHub Secrets와 연동하여 자동화함.
 
 ### 4. 결과 (Result)
 
-* 배포 시 데이터베이스의 완전한 초기화와 신규 데이터 적재를 제어할 수 있게 됨.
+* 초기 데이터가 반영되지 않는 원인과, DB를 초기화할 때 필요한 절차를 정리함.
 * 개발 및 테스트 환경의 신뢰성 확보.
 
 ---
@@ -61,7 +55,7 @@ Shop1 프로젝트 개발 및 운영 과정에서 발생한 주요 기술적 이
 ### 1. 문제 상황
 
 * **현상:** 메인 페이지 진입 시 가장 빈번하게 호출되는 '전체 상품 목록 조회' API가 매번 RDBMS(MySQL)를 거쳐 디스크 I/O를 발생시킴.
-* **영향:** N+1 문제를 해결했음에도 불구하고 DB 접근 자체의 오버헤드로 인해 API 응답 시간이 평균 **30ms**로 측정됨. 대규모 이벤트 시 DB 부하가 우려됨.
+* **영향:** N+1 문제를 해결했음에도 불구하고 DB 접근 자체의 오버헤드로 인해 API 응답 시간이 평균 **30ms**로 측정됨. 요청이 몰리면 DB 부하가 커질 수 있음.
 
 ### 2. 해결 과정
 
@@ -143,17 +137,23 @@ Shop1 프로젝트 개발 및 운영 과정에서 발생한 주요 기술적 이
 ### 3. 해결 과정 (Solution)
 
 1. **Outbox 패턴 적용 ((2) 해결):** `outbox_event` 테이블을 추가하고, 결제 완료 트랜잭션(`OrderTxHandler.completeOrderPayment`) 안에서 상태 변경과 이벤트 기록을 함께 커밋. `@TransactionalEventListener(phase = AFTER_COMMIT)`으로 커밋 직후 즉시 발행을 시도하고, 즉시 발행이 실패하거나 애플리케이션 재시작으로 시도 자체가 누락된 경우를 대비해 `@Scheduled` 폴링 배치를 이중 안전장치로 추가함. 발행 실패는 재시도 횟수를 기록하고 일정 횟수 이상이면 `FAILED`로 확정.
-2. **PG 재조회 기반 정합성 배치 추가 ((1) 해결):** `PaymentService`에 `inquire(Order)`를 추가해 PG사(Kakao/Toss/Naver) 기준의 실제 결제 상태를 조회할 수 있게 함. `PAYMENT_PENDING` 상태로 10분 이상 방치된 주문을 5분 주기로 스캔해, PG가 결제완료 상태면 `completeOrderPayment`로 복구(자연스럽게 Outbox 이벤트도 함께 기록됨), PG도 미결제 상태면 재고를 복구하고 주문을 취소 처리함. Issue 5의 교훈을 그대로 적용해, PG 상태 조회(외부 I/O)는 트랜잭션 밖에서 수행하고 DB 반영만 별도의 짧은 트랜잭션으로 처리함.
+2. **PG 재조회 기반 정합성 배치 추가 ((1) 해결, 2026-08-15 당시 구조):** `PaymentService`에 `inquire(Order)`를 추가해 PG사(Kakao/Toss/Naver) 기준의 실제 결제 상태를 조회할 수 있게 함. `PAYMENT_PENDING` 상태로 10분 이상 방치된 주문을 5분 주기로 스캔해, PG가 결제완료 상태면 `completeOrderPayment`로 복구(자연스럽게 Outbox 이벤트도 함께 기록됨), PG도 미결제 상태면 재고를 복구하고 주문을 취소 처리함. Issue 5의 교훈을 그대로 적용해, PG 상태 조회(외부 I/O)는 트랜잭션 밖에서 수행하고 DB 반영만 별도의 짧은 트랜잭션으로 처리함.
 
 ### 4. 결과 (Result)
 
 * "PG 승인 성공 후 서버 장애"와 "커밋 후 알림 유실"이라는, 서로 다른 두 실패 시나리오를 각각 정확히 대응하는 장치로 분리해 해결함.
 * 두 기능 모두 단위 테스트로 검증(Outbox 9건, 멱등성 5건, 정합성 배치/PG 조회 14건 — 총 28건, 전부 통과 확인).
-* 다만 정합성 배치는 폴링 주기(최대 15분)만큼 지연이 있고, Outbox 발행은 "최소 한 번(at-least-once)" 보장이라 수신 측 멱등 처리가 별도로 필요함 — 완전한 실시간 강한 일관성은 아니라는 한계는 명확히 인지하고 있음.
+* 다만 정합성 배치는 폴링 주기만큼 지연이 있고(당시 최대 15분), Outbox 발행은 "최소 한 번(at-least-once)" 보장이라 수신 측 멱등 처리가 별도로 필요함 — 완전한 실시간 강한 일관성은 아니라는 한계는 명확히 인지하고 있음.
 
 ### 5. 검증 중 추가로 발견한 버그: AFTER_COMMIT 리스너와 트랜잭션 전파
 
 * **현상:** 단위 테스트(Mock 기반)는 모두 통과했지만, 실제 DB + 실제 SMTP로 전체 흐름(`completeOrderPayment` → outbox 기록 → 커밋 → 즉시 발행)을 종단 간(end-to-end)으로 검증하는 과정에서, 이메일은 실제로 정상 발송되는데도 `outbox_event`의 상태가 DB에는 계속 `PENDING`으로 남는 현상을 발견함. `event.markPublished()` 호출은 물론, `outboxEventRepository.save(event)`를 명시적으로 추가해도 커밋되지 않음.
 * **원인 분석:** `OutboxEventService.tryPublish()`가 `@Transactional`(기본 propagation `REQUIRED`)이었는데, 이 메서드가 `@TransactionalEventListener(phase = AFTER_COMMIT)` 콜백 안에서 호출되는 구조였음. AFTER_COMMIT 시점엔 원본 트랜잭션이 물리적으로는 이미 커밋됐지만, 스프링의 트랜잭션 동기화 컨텍스트(`TransactionSynchronizationManager`)는 `afterCompletion` 단계 전까지 아직 유지됨. 기본 `REQUIRED` 전파는 이 상태를 "기존(이미 끝난) 트랜잭션에 참여"하는 것으로 처리해, 여기서 변경한 상태가 실제로는 물리적으로 커밋되지 않고 유실됨.
 * **해결:** `tryPublish()`를 `@Transactional(propagation = Propagation.REQUIRES_NEW)`로 변경해, AFTER_COMMIT 콜백 안에서도 완전히 독립된 물리 트랜잭션이 열리도록 강제함.
-* **파급 효과:** 이 버그가 그대로 있었다면, 폴링 스케줄러(`OutboxPollingScheduler`)가 이미 발송된 이벤트를 계속 `PENDING`으로 잘못 인식해 5분마다 같은 알림을 반복 발송했을 것 — 단위 테스트만으로는 발견하지 못하고, 실제 트랜잭션 커밋/AFTER_COMMIT 타이밍이 개입되는 종단 간 검증에서만 드러난 문제였음.
+* **파급 효과:** 이 버그가 그대로 있었다면, 폴링 스케줄러(`OutboxPollingScheduler`)가 이미 발송된 이벤트를 계속 `PENDING`으로 잘못 인식해 폴링할 때마다 같은 알림을 반복 발송했을 것 — 단위 테스트만으로는 발견하지 못하고, 실제 트랜잭션 커밋/AFTER_COMMIT 타이밍이 개입되는 종단 간 검증에서만 드러난 문제였음.
+
+### 6. 이후 변경: 재고 홀드와 결제 시도 분리 *(2026-12-01)*
+
+* PG에 승인을 요청하기 전에 결제 시도를 "승인 중"(`APPROVE_PENDING`)으로 먼저 저장하도록 바꿈. 정합성 배치는 주문 전체가 아니라 승인 결과가 불확실한 결제만 확인함.
+* 정합성 배치(`PaymentReconcileScheduler`)는 1분마다 실행되며, 승인 요청 후 1분이 넘도록 결과가 반영되지 않은 결제를 PG에 조회함. 결제가 완료됐으면 주문을 확정하고, 결제되지 않았으면 해당 시도만 실패로 처리해 사용자가 다시 결제할 수 있게 함.
+* 결제 없이 홀드 시간이 지난 주문은 별도 배치(`HoldExpiryScheduler`)가 1분마다 만료 처리하고 재고와 쿠폰을 되돌림.
