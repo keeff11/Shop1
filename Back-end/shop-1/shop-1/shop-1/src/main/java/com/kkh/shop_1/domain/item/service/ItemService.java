@@ -23,6 +23,7 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -51,6 +52,8 @@ public class ItemService {
     private final S3Service s3Service;
     private final RedisTemplate<String, Object> redisTemplate;
     private static final String DEFAULT_IMAGE = "/no_image.jpg";
+    private static final String RANKING_KEY = "ranking:items:views";
+    private static final String PENDING_VIEWS_KEY = "pending:items:views";
 
     /**
      *
@@ -83,6 +86,7 @@ public class ItemService {
     @Transactional
     @Caching(evict = {
             @CacheEvict(value = "items", key = "'all'"),       // 목록 캐시 삭제
+            @CacheEvict(value = "items:ranking", key = "'top10'"), // 랭킹 캐시 삭제
             @CacheEvict(value = "item:detail", key = "#itemId") // 상세 캐시 삭제
     })
     public Long updateItem(Long itemId, UpdateItemRequestDTO request, List<MultipartFile> newImages, Long sellerId) {
@@ -126,6 +130,7 @@ public class ItemService {
     @Transactional
     @Caching(evict = {
             @CacheEvict(value = "items", key = "'all'"),
+            @CacheEvict(value = "items:ranking", key = "'top10'"),
             @CacheEvict(value = "item:detail", key = "#itemId")
     })
     public void deleteItem(Long itemId, Long currentUserId) {
@@ -143,16 +148,44 @@ public class ItemService {
 
     /**
      *
+     * 조회수 및 실시간 랭킹 집계
+     * - 상세 조회 캐시에 적중해도 집계되도록 getItemDetail과 분리
+     * - 인기 상품의 DB 행 잠금 경합을 피하기 위해 Redis에만 기록하고, DB에는 flushViewCounts가 모아서 반영
+     *
+     */
+    public void recordView(Long itemId) {
+        String member = String.valueOf(itemId);
+        redisTemplate.opsForZSet().incrementScore(RANKING_KEY, member, 1.0);
+        redisTemplate.opsForZSet().incrementScore(PENDING_VIEWS_KEY, member, 1.0);
+    }
+
+    /**
+     *
+     * Redis에 쌓인 조회수를 1분마다 DB에 반영
+     * - 반영한 만큼만 차감하므로, 반영 도중 들어온 조회수는 다음 주기에 처리됨
+     *
+     */
+    @Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
+    public void flushViewCounts() {
+        Set<ZSetOperations.TypedTuple<Object>> pending =
+                redisTemplate.opsForZSet().rangeByScoreWithScores(PENDING_VIEWS_KEY, 1, Double.MAX_VALUE);
+        if (pending == null) return;
+
+        for (ZSetOperations.TypedTuple<Object> view : pending) {
+            int count = view.getScore().intValue();
+            itemRepository.increaseViewCount(Long.parseLong(view.getValue().toString()), count);
+            redisTemplate.opsForZSet().incrementScore(PENDING_VIEWS_KEY, view.getValue(), -count);
+        }
+    }
+
+    /**
+     *
      * 상품 상세 조회
      *
      */
-    @Transactional
+    @Transactional(readOnly = true)
     @Cacheable(value = "item:detail", key = "#itemId")
     public ItemDetailDTO getItemDetail(Long itemId) {
-
-        itemRepository.increaseViewCount(itemId);
-
-        redisTemplate.opsForZSet().incrementScore("ranking:items:views", String.valueOf(itemId), 1.0);
 
         Item item = itemRepository.findById(itemId)
                 .orElseThrow(() -> new IllegalArgumentException("상품이 존재하지 않습니다. ID: " + itemId));
@@ -327,9 +360,11 @@ public class ItemService {
         }
     }
 
+    // 실시간 인기 상품 Top 10 조회 (60초 캐시, 집계 전 빈 결과는 캐싱하지 않음)
     @Transactional(readOnly = true)
+    @Cacheable(value = "items:ranking", key = "'top10'", unless = "#result.isEmpty()")
     public List<ItemSummaryDTO> getPopularItems() {
-        Set<Object> topItemIds = redisTemplate.opsForZSet().reverseRange("ranking:items:views", 0, 9);
+        Set<Object> topItemIds = redisTemplate.opsForZSet().reverseRange(RANKING_KEY, 0, 9);
 
         if (topItemIds == null || topItemIds.isEmpty()) {
             return Collections.emptyList();
@@ -352,8 +387,9 @@ public class ItemService {
     }
 
     @Scheduled(cron = "0 0 0 * * *")
+    @CacheEvict(value = "items:ranking", key = "'top10'")
     public void resetItemRanking() {
-        redisTemplate.delete("ranking:items:views");
+        redisTemplate.delete(RANKING_KEY);
         log.info("실시간 인기 상품 Redis 랭킹 데이터가 초기화되었습니다.");
     }
 
