@@ -12,7 +12,7 @@
 * [요구사항 정의서](./docs/REQUIREMENTS.md)
 * [기술 의사결정](./docs/TECH_DECISIONS.md)
 * [트러블슈팅](./docs/TROUBLESHOOTING.md)
-* [API 가이드](./docs/API_GUIDE.md): 초기 설계 문서로, 실제 경로와 다른 부분이 있습니다. 정확한 경로는 각 `controller` 코드를 기준으로 봐 주세요.
+* [API 가이드](./docs/API_GUIDE.md)
 
 ## 🛠 기술 스택
 
@@ -76,6 +76,10 @@ flowchart LR
 
 * **문제:** EC2 한 대에 MySQL, Redis, Elasticsearch, 백엔드, 프론트를 함께 띄우자 메모리가 부족해 프로세스가 종료됐습니다.
 * **해결:** Swap 메모리를 추가하고 백엔드와 Elasticsearch의 최대 힙을 각각 512MB로 제한했습니다.
+
+## 🤖 AI 도구 사용
+
+2026년 8월부터 Claude Code를 함께 사용했습니다. 함께 작성한 커밋에는 `Co-Authored-By: Claude` 표시가 있습니다.
 
 ## ✅ 테스트
 
