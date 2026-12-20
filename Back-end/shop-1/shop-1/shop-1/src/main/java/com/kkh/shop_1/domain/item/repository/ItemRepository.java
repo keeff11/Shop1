@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -24,7 +25,8 @@ public interface ItemRepository extends JpaRepository<Item, Long>, ItemRepositor
     @Query("UPDATE Item i SET i.quantity = i.quantity + :count WHERE i.id = :id")
     void increaseStock(@Param("id") Long id, @Param("count") int count);
 
+    @Transactional
     @Modifying(clearAutomatically = true)
-    @Query("UPDATE Item i SET i.viewCount = i.viewCount + 1 WHERE i.id = :id")
-    void increaseViewCount(@Param("id") Long id);
+    @Query("UPDATE Item i SET i.viewCount = i.viewCount + :count WHERE i.id = :id")
+    void increaseViewCount(@Param("id") Long id, @Param("count") int count);
 }

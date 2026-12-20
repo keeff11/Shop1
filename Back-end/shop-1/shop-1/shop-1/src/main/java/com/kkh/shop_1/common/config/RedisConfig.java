@@ -67,6 +67,8 @@ public class RedisConfig {
         return RedisCacheManager.RedisCacheManagerBuilder
                 .fromConnectionFactory(connectionFactory)
                 .cacheDefaults(redisCacheConfiguration)
+                // 실시간 랭킹은 순위가 계속 바뀌므로 메인페이지 갱신 주기(60초)에 맞춰 짧게 캐싱
+                .withCacheConfiguration("items:ranking", redisCacheConfiguration.entryTtl(Duration.ofSeconds(60)))
                 .build();
     }
 }

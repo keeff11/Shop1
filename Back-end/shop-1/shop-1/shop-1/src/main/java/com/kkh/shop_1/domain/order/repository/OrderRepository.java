@@ -35,7 +35,12 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
     Optional<OrderItem> findOrderItemById(@Param("orderItemId") Long orderItemId);
 
     /**
-     * 정합성 배치용: 특정 상태로 일정 시간 이상 머물러 있는 주문 (예: PAYMENT_PENDING으로 오래 방치된 주문)
+     * 홀드 만료 배치용: 결제 대기(홀드) 상태로 만료 시각이 지난 주문 id.
+     * expires_at이 없는 주문(홀드/결제 세션 분리 전 흐름으로 만든 주문)은 대상에서 뺀다.
+     * 그 주문들은 이미 PG 결제창이 열렸던(tid가 있는) 주문이라, PG 확인 없이 만료시키면
+     * "돈은 나갔는데 주문은 만료·재고 복구" 어긋남이 생길 수 있다. 수동으로 확인해 정리한다.
      */
-    List<Order> findByStatusAndOrderDateBefore(OrderStatus status, LocalDateTime threshold);
+    @Query("SELECT o.id FROM Order o WHERE o.status = :status AND o.expiresAt < :now")
+    List<Long> findExpiredHoldIds(@Param("status") OrderStatus status,
+                                  @Param("now") LocalDateTime now);
 }

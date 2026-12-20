@@ -118,7 +118,8 @@ public class ItemController {
      */
     @GetMapping("/{itemId}")
     public ResponseEntity<ApiResponse<ItemDetailDTO>> getItem(@PathVariable Long itemId) {
-        ItemDetailDTO dto = itemService.getItemDetail(itemId);
+        ItemDetailDTO dto = itemService.getItemDetail(itemId); // 없거나 삭제된 상품이면 예외 발생 → 집계되지 않음
+        itemService.recordView(itemId);
         return ResponseEntity.ok(ApiResponse.success(dto));
     }
 

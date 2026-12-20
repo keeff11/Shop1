@@ -5,16 +5,13 @@ import { useRouter } from "next/navigation";
 import { fetchApi } from "@/lib/api";
 import dynamic from "next/dynamic";
 import { toast } from "sonner";
-import { loadTossPayments } from "@tosspayments/payment-sdk"; // [추가] 토스 SDK 임포트
+import { startPayment, PaymentType } from "@/lib/payment";
 
 const DaumPostcode = dynamic(() => import("react-daum-postcode"), { ssr: false });
 
 const KAKAO_PAY_LOGO = "/kakao_pay.png";
 const NAVER_PAY_LOGO = "/naver_pay.svg";
 const TOSS_PAY_LOGO = "/toss_pay.png";
-
-// 환경 변수에서 클라이언트 키 로드
-const TOSS_CLIENT_KEY = process.env.NEXT_PUBLIC_TOSS_CLIENT_KEY!;
 
 interface OrderItem {
   itemId: number;
@@ -42,9 +39,10 @@ interface ApiResponse<T> {
 
 interface OrderResponse {
   orderId: number;
-  tid: string;          
-  redirectUrl?: string; 
+  status: string;
   orderDate: string;
+  expiresAt: string;    // 이 시각까지 결제를 시작하지 않으면 홀드가 풀린다
+  totalAmount: number;  // 서버가 계산한 실제 결제 금액
 }
 
 export default function PaymentPage() {
@@ -62,7 +60,7 @@ export default function PaymentPage() {
     recipientPhone: "",
   });
   
-  const [paymentType, setPaymentType] = useState<"KAKAO_PAY" | "NAVER_PAY" | "TOSS_PAY">("KAKAO_PAY");
+  const [paymentType, setPaymentType] = useState<PaymentType>("KAKAO_PAY");
   const [showPostcode, setShowPostcode] = useState(false);
   const [loading, setLoading] = useState(false);
 
@@ -97,7 +95,8 @@ export default function PaymentPage() {
   }, [router]);
 
   const totalPrice = orderItems.reduce((acc, i) => acc + i.price * i.quantity, 0);
-  const finalPrice = totalPrice + 3000; 
+  // 배송비는 서버 주문 금액에 포함되지 않으므로 화면에서도 따로 더하지 않는다.
+  const finalPrice = totalPrice;
 
   const handlePayment = async () => {
     // 유효성 검사
@@ -106,31 +105,27 @@ export default function PaymentPage() {
     if (useNewAddress && (!newAddress.zipCode || !newAddress.recipientName)) {
       return toast.error("배송지 정보를 모두 입력해주세요.");
     }
-    
-    // 환경 변수 로드 체크
-    if (paymentType === "TOSS_PAY" && !TOSS_CLIENT_KEY) {
+    // 홀드를 만들기 전에 막는다 (키가 없으면 결제창을 열 수 없다)
+    if (paymentType === "TOSS_PAY" && !process.env.NEXT_PUBLIC_TOSS_CLIENT_KEY) {
       return toast.error("토스 클라이언트 키가 설정되지 않았습니다.");
     }
 
     setLoading(true);
+    let heldOrderId: number | null = null;
     try {
       const body = {
         paymentType,
         itemOrders: orderItems.map(i => ({ itemId: i.itemId, quantity: i.quantity })),
-        
+
         addressId: useNewAddress ? null : selectedAddressId,
         zipCode: useNewAddress ? newAddress.zipCode : null,
         roadAddress: useNewAddress ? newAddress.roadAddress : null,
         detailAddress: useNewAddress ? newAddress.detailAddress : null,
         recipientName: useNewAddress ? newAddress.recipientName : null,
         recipientPhone: useNewAddress ? newAddress.recipientPhone : null,
-        
-        approvalUrl: `${window.location.origin}/orders/success`,
-        cancelUrl: `${window.location.origin}/cart`,
-        failUrl: `${window.location.origin}/cart`,
       };
 
-      // 1. 주문 생성 요청
+      // 1. 주문 생성 = 재고 홀드 (PG는 부르지 않는다)
       const res = await fetchApi<ApiResponse<OrderResponse>>("/orders/create", {
         method: "POST",
         body: JSON.stringify(body),
@@ -140,39 +135,23 @@ export default function PaymentPage() {
       if (!res.success || !res.data) {
         throw new Error(res.message || "주문 생성 실패");
       }
+      heldOrderId = res.data.orderId;
 
-      const { tid, redirectUrl } = res.data;
-
-      // 2. 결제 수단별 처리
-      if (paymentType === "KAKAO_PAY" || paymentType === "NAVER_PAY") {
-        if (redirectUrl) {
-          window.location.href = redirectUrl;
-        } else {
-          throw new Error("결제 페이지 URL을 받지 못했습니다.");
-        }
-      } else if (paymentType === "TOSS_PAY") {
-        // [수정] 공식 SDK를 통해 안전하게 객체 로드
-        const tossPayments = await loadTossPayments(TOSS_CLIENT_KEY);
-        
-        await tossPayments.requestPayment("카드", {
-          amount: finalPrice,
-          orderId: tid, // 백엔드에서 생성한 TID 사용
-          orderName: orderItems[0].itemName + (orderItems.length > 1 ? ` 외 ${orderItems.length - 1}건` : ""),
-          customerName: "구매자", 
-          successUrl: `${window.location.origin}/orders/success`,
-          failUrl: `${window.location.origin}/orders/fail`,
-        });
-      }
+      // 2. 결제 세션 생성 → PG 결제창
+      await startPayment(heldOrderId, paymentType);
 
     } catch (err: any) {
       console.error(err);
-      // 토스 결제 취소 에러 무시
       if (err.code === "USER_CANCEL") {
-        toast.info("결제를 취소했습니다.");
+        toast.info("결제를 취소했습니다. 주문 상세에서 다시 결제할 수 있습니다.");
       } else {
         toast.error(err.message || "결제 요청 중 오류가 발생했습니다.");
       }
       setLoading(false);
+      // 주문(홀드)은 이미 만들어졌으니, 다시 주문하지 말고 주문 상세에서 결제만 다시 시도하게 한다.
+      if (heldOrderId !== null) {
+        router.push(`/orders/detail/${heldOrderId}`);
+      }
     }
   };
 
@@ -282,10 +261,6 @@ export default function PaymentPage() {
               <div className="flex justify-between text-gray-500">
                 <span>총 상품금액</span>
                 <span>{totalPrice.toLocaleString()}원</span>
-              </div>
-              <div className="flex justify-between text-gray-500">
-                <span>배송비</span>
-                <span>3,000원</span>
               </div>
               <div className="h-px bg-gray-100 my-4"></div>
               <div className="flex justify-between items-center">

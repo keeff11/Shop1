@@ -22,7 +22,7 @@ function OAuthCallbackContent() {
     const fetchLogin = async () => {
       try {
         const data: KakaoCallbackResponse = await fetchApi(
-          "/auth/kakao/callbxack",
+          "/auth/kakao/callback",
           {
             method: "POST",
             credentials: "include",

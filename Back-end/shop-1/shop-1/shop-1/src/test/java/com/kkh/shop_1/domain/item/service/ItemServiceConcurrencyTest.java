@@ -17,6 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 import java.util.UUID;
@@ -42,6 +43,9 @@ class ItemServiceConcurrencyTest {
 
     @Autowired
     private DataSource dataSource;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     @MockBean
     private ItemSearchRepository itemSearchRepository;
@@ -79,6 +83,7 @@ class ItemServiceConcurrencyTest {
         int threadCount = 100;
         ExecutorService executorService = Executors.newFixedThreadPool(32);
         CountDownLatch latch = new CountDownLatch(threadCount);
+        AtomicInteger failures = new AtomicInteger(0);
 
         // =========================================================================
         AtomicInteger maxActiveConnections = new AtomicInteger(0);
@@ -104,8 +109,10 @@ class ItemServiceConcurrencyTest {
         for (int i = 0; i < threadCount; i++) {
             executorService.submit(() -> {
                 try {
-                    itemService.decreaseStock(itemId, 1);
+                    // 실제로는 OrderTxHandler.createOrder의 트랜잭션 안에서 호출된다.
+                    transactionTemplate.executeWithoutResult(status -> itemService.decreaseStock(itemId, 1));
                 } catch (Exception e) {
+                    failures.incrementAndGet();
                 } finally {
                     latch.countDown();
                 }
@@ -113,6 +120,7 @@ class ItemServiceConcurrencyTest {
         }
 
         latch.await();
+        executorService.shutdown();
         long endTime = System.currentTimeMillis();
 
         System.out.println("==================================================");
@@ -121,6 +129,7 @@ class ItemServiceConcurrencyTest {
         System.out.println("==================================================");
 
         // then
+        assertThat(failures.get()).isZero();
         Item item = itemRepository.findById(itemId).orElseThrow();
         assertThat(item.getQuantity()).isEqualTo(0);
     }

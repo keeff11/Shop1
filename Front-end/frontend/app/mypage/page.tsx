@@ -225,11 +225,13 @@ export default function MyPage() {
                 className="space-y-3 max-w-md"
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  const currentPassword = (e.currentTarget.elements.namedItem("current") as HTMLInputElement).value;
-                  const newPassword = (e.currentTarget.elements.namedItem("new") as HTMLInputElement).value;
+                  // await 뒤에는 e.currentTarget이 null이 되므로 미리 잡아 둔다.
+                  const form = e.currentTarget;
+                  const currentPassword = (form.elements.namedItem("current") as HTMLInputElement).value;
+                  const newPassword = (form.elements.namedItem("new") as HTMLInputElement).value;
 
                   try {
-                    await fetchApi("/user/password", {
+                    await fetchApi("/user/my/password", {
                       method: "PATCH",
                       credentials: "include",
                       body: JSON.stringify({
@@ -238,7 +240,7 @@ export default function MyPage() {
                       }),
                     });
                     alert("비밀번호가 변경되었습니다.");
-                    e.currentTarget.reset(); // 성공 시 폼 초기화
+                    form.reset(); // 성공 시 폼 초기화
                   } catch (err) {
                     console.error(err);
                     alert("비밀번호 변경에 실패했습니다.");

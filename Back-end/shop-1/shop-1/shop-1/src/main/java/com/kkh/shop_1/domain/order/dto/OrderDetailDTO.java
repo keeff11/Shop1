@@ -19,6 +19,9 @@ public class OrderDetailDTO {
     private String tid;
     private String status;
     private LocalDateTime orderDate;
+    // 결제 대기(홀드) 중인 주문이 이 시각까지 결제를 시작하지 않으면 만료된다.
+    private LocalDateTime expiresAt;
+    private String paymentType;
     private List<OrderItemDTO> items;
     private int totalPrice;
     private AddressDTO address;
@@ -32,6 +35,8 @@ public class OrderDetailDTO {
                 .tid(order.getTid())
                 .status(order.getStatus().name())
                 .orderDate(order.getOrderDate())
+                .expiresAt(order.getExpiresAt())
+                .paymentType(order.getPaymentType() != null ? order.getPaymentType().name() : null)
                 .totalPrice(order.getTotalAmount())
                 .items(order.getOrderItems().stream()
                         .map(OrderItemDTO::from)
