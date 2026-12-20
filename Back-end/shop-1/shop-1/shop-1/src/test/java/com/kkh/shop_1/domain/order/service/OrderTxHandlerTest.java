@@ -140,7 +140,7 @@ class OrderTxHandlerTest {
             Address result = orderTxHandler.getOrCreateAddress(user, dto);
 
             assertThat(result.getZipCode()).isEqualTo("54321");
-            assertThat(user.getAddresses()).contains(result);
+            assertThat(result.getUser()).isEqualTo(user);
             verify(addressService).save(result);
         }
 

@@ -118,6 +118,12 @@ Shop1 프로젝트 개발 및 운영 과정에서 발생한 주요 기술적 이
 * JMeter 100명 동시 접속(100 Threads) 테스트 환경에서 커넥션 에러 및 병목 현상을 원천 차단하여 **성공률 100% 달성**.
 * `Spin Lock`으로 인한 Redis 서버 부하 없이, `Pub/Sub` 메커니즘을 통한 효율적인 동시성 제어 및 완벽한 재고 데이터 정합성(Lost Update 방지) 보장.
 
+### 5. 이후 변경: open-in-view 비활성화 *(2026-12-20)*
+
+* **남아 있던 문제:** 위 구조로 바꾼 뒤에도 Spring Boot 기본값인 `open-in-view=true` 때문에, 트랜잭션이 끝나도 요청이 끝날 때까지 DB 커넥션이 반납되지 않았음. 테스트로 확인하니 락 대기 중과 PG 호출 중에도 요청당 커넥션 1개를 쥐고 있었음. 3월 개선으로 줄어든 것은 요청당 필요한 커넥션 수(2개 → 1개)였고, 그래서 교착은 풀렸지만 점유 시간은 의도만큼 줄지 않았음.
+* **해결:** 모든 환경에 적용되는 `src/main/resources/config/application.properties`에서 `spring.jpa.open-in-view=false`로 설정함. 이 설정으로 새 배송지를 입력한 주문이 `LazyInitializationException`으로 실패해, 트랜잭션 밖에서 조회한 `user`의 지연 로딩 컬렉션을 쓰던 코드를 제거함.
+* **검증:** `OrderConnectionUsageTest`가 실제 요청 경로로 주문 → 결제 세션 → 승인을 진행하며, 락 대기·PG 준비·PG 승인 중 사용 중인 커넥션이 0개인지 확인함. 설정을 되돌리면 실패함.
+
 ---
 
 ## 📌 Issue 6: [Consistency] PG 승인 이후 상태 미반영 위험 해결 (Outbox 패턴 + 정합성 배치) *(2026-08-15)*

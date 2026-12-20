@@ -63,8 +63,8 @@ public class OrderTxHandler {
                 dto.getRecipientName(),
                 dto.getRecipientPhone()
         );
+        // user는 이 트랜잭션 밖에서 조회한 엔티티라 지연 로딩 컬렉션(addresses)을 쓸 수 없다. 연관관계는 Address.user로 저장된다.
         addressService.save(newAddress);
-        user.addAddress(newAddress);
         return newAddress;
     }
 
@@ -292,8 +292,8 @@ public class OrderTxHandler {
 
     /**
      * 주문 행을 SELECT ... FOR UPDATE로 잠그고 최신 상태로 다시 읽는다.
-     * open-in-view 때문에 같은 요청에서 이미 읽은 주문이 영속성 컨텍스트에 남아 있을 수 있어서,
-     * 조회 쿼리 대신 refresh(잠금 포함)로 DB의 현재 값을 강제로 다시 읽는다.
+     * findById로 읽은 시점과 잠금을 얻은 시점 사이에 다른 요청이 상태를 바꿨을 수 있어서,
+     * refresh(잠금 포함)로 DB의 현재 값을 강제로 다시 읽는다.
      */
     private Order lockOrder(Long orderId) {
         Order order = orderRepository.findById(orderId)
@@ -305,7 +305,7 @@ public class OrderTxHandler {
     private Payment findPayment(Long paymentId) {
         Payment payment = paymentRepository.findById(paymentId)
                 .orElseThrow(() -> new IllegalArgumentException("결제 정보를 찾을 수 없습니다. ID: " + paymentId));
-        // 주문 행 잠금을 잡은 뒤 읽으므로 최신 값이어야 한다 (open-in-view 캐시 회피)
+        // 주문 행 잠금을 잡은 뒤 읽으므로 최신 값이어야 한다 (영속성 컨텍스트에 남은 값 회피)
         if (entityManager.contains(payment)) {
             entityManager.refresh(payment);
         }
