@@ -22,7 +22,7 @@ export default function MyPageEdit() {
 
   // 1. 기존 유저 정보 불러오기
   useEffect(() => {
-    fetchApi<any>("/user/me")
+    fetchApi<any>("/user/my")
       .then((response) => {
         const userData = response.data || response; 
         setNickname(userData.nickname);
