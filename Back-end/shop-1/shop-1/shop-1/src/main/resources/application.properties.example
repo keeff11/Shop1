@@ -67,7 +67,7 @@ spring.mail.properties.mail.smtp.connectiontimeout=5000
 spring.mail.properties.mail.smtp.timeout=5000
 spring.mail.properties.mail.smtp.writetimeout=5000
 
-cors.allowed-origins=http://localhost:3000,http://52.78.173.129:3000,http://shop1.cloud,http://www.shop1.cloud
+cors.allowed-origins=http://localhost:3000
 
 # Copy this file to application.properties (gitignored) and fill in real values,
 # or set the ${VAR} placeholders above as environment variables at runtime.

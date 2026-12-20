@@ -25,6 +25,7 @@ Back-end/**/build/
 Back-end/**/bin/
 Back-end/**/out/
 Back-end/**/.apt_generated/
+hs_err_pid*.log
 !Back-end/**/gradle/wrapper/gradle-wrapper.jar
 
 # [Security - 환경변수 및 비밀설정]
